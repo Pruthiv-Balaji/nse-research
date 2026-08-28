@@ -132,6 +132,25 @@ def test_old_format_also_validates_internal_date(db_conn):
     assert result.rows == 0
 
 
+def test_two_digit_year_in_file_date_is_accepted(db_conn):
+    # NSE renders the old-format date inconsistently: 2020-07-13's file has
+    # '13-Jul-20' in every row where other days use '06-JAN-2020'. A parser
+    # accepting only four-digit years drops that trading day entirely.
+    text = _OLD_FORMAT_TEXT.replace("05-JAN-2020", "05-Jan-20")
+    result = ingest_bhavcopy_for_date(_OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: text)
+    try:
+        assert result.status == "inserted"
+        assert result.rows == 1
+    finally:
+        _committed_cleanup(["ZTESTOLD", "ZTESTGS"], _OLD_ERA_DATE)
+
+
+def test_unparseable_file_date_raises(db_conn):
+    text = _OLD_FORMAT_TEXT.replace("05-JAN-2020", "not-a-date")
+    with pytest.raises(ValueError, match="unrecognised bhavcopy date"):
+        ingest_bhavcopy_for_date(_OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: text)
+
+
 def test_already_present_skips_fetch_entirely(db_conn):
     dt = date(2099, 1, 5)
 

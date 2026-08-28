@@ -64,14 +64,26 @@ def _clean_symbol_series(df: pd.DataFrame) -> pd.DataFrame:
     return df[df["SERIES"].isin(_EQUITY_SERIES)]
 
 
-def _file_date(df: pd.DataFrame, column: str) -> date:
-    """The trading date the file itself claims, read from its date column.
+# NSE is not consistent about how it renders the date inside old-format
+# bhavcopy files. Most use a four-digit year ('06-JAN-2020'), but at least
+# one day -- 2020-07-13, whose every row reads '13-Jul-20' -- uses two.
+# strptime's %b is already case-insensitive, so month casing needs no
+# special handling. Two-digit years are ambiguous in principle, but harmless
+# here: the parsed date is validated against the requested date by the
+# caller, so a misparse degrades to "non-trading day" rather than to
+# mis-dated bars.
+_FILE_DATE_FORMATS = ("%d-%b-%Y", "%d-%b-%y")
 
-    Both eras use a %d-%b-%Y date ('06-JAN-2020', '06-Aug-2024'); strptime's
-    %b is case-insensitive, so one format string covers both.
-    """
+
+def _file_date(df: pd.DataFrame, column: str) -> date:
+    """The trading date the file itself claims, read from its date column."""
     raw = str(df[column].iloc[0]).strip()
-    return datetime.strptime(raw, "%d-%b-%Y").date()
+    for fmt in _FILE_DATE_FORMATS:
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"unrecognised bhavcopy date {raw!r} in column {column}")
 
 
 def _parse_old_format(text: str) -> tuple[pd.DataFrame, date]:
