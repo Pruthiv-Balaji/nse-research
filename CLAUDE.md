@@ -1,0 +1,265 @@
+# NSE Technical Analysis Research System — Build Spec
+
+## Purpose
+
+A research system for Indian equities (NSE). Two deliverables:
+
+1. An **offline backtest harness** that measures whether technical-analysis rules produce returns after real transaction costs.
+2. A **screener + charting web app** that surfaces stocks matching structured criteria and overlays support/resistance/trendlines.
+
+The harness is the primary artifact. The web app is only worth building for rules the harness shows are not worthless.
+
+## Non-goals — do not build these
+
+- **No LLM or agent generating buy/sell signals.** Output is nondeterministic (unbackestable) and the model has memorised historical prices (look-ahead bias baked into weights). There is no validation path. All signal logic must be deterministic Python.
+- **No browsing agent for screening.** Price/sector/market-cap filters are SQL over local data.
+- **No order placement, no broker execution API, no real-time tick data.** Daily bars only.
+- **No mobile app.**
+
+## Stack
+
+- Python 3.11+
+- PostgreSQL
+- pandas / numpy / scipy
+- FastAPI (only from Phase 6)
+- pytest
+
+Repository layout:
+
+```
+data/          ingest, corporate actions, universe metadata
+harness/       backtest engine, cost model, metrics
+detect/        pivots, S/R clustering, trendlines
+strategies/    rule definitions
+validate/      synthetic data generation, null tests
+web/           FastAPI app (Phase 6 only)
+tests/
+```
+
+## Build order — strictly sequential
+
+Each phase has a stated done-condition. Do not start a phase before the previous one meets it. Do not scaffold later phases early.
+
+---
+
+## Phase 1 — Data layer
+
+### Source
+NSE daily bhavcopy (published per trading day, CSV). Historical archive backfill to 2015. Equity list and sector classification are published as separate CSVs.
+
+### Schema
+
+```sql
+symbols (
+  symbol TEXT PRIMARY KEY,
+  name TEXT,
+  isin TEXT,
+  sector TEXT,
+  industry TEXT,
+  sector_source_index TEXT,   -- NSE sectoral index this classification was read from, e.g. 'NIFTY AUTO'; NULL if unclassified
+  sector_classified_at DATE,  -- date the sector/industry classification was captured
+  corporate_actions_checked_at DATE,  -- date this symbol's corporate-action history was last verified from an authoritative source; NULL means unknown coverage, NOT "no actions occurred"
+  listing_date DATE,
+  is_active BOOLEAN,
+  updated_at TIMESTAMPTZ
+)
+
+prices_raw (
+  symbol TEXT,
+  date DATE,
+  open NUMERIC, high NUMERIC, low NUMERIC, close NUMERIC,
+  volume BIGINT,
+  PRIMARY KEY (symbol, date)
+)
+
+corporate_actions (
+  symbol TEXT,
+  ex_date DATE,
+  action_type TEXT,   -- split | bonus | dividend | consolidation
+  ratio_from NUMERIC,
+  ratio_to NUMERIC,
+  dividend_amount NUMERIC,
+  PRIMARY KEY (symbol, ex_date, action_type)
+)
+
+shares_outstanding (
+  symbol TEXT,
+  as_of DATE,
+  shares BIGINT,
+  PRIMARY KEY (symbol, as_of)
+)
+```
+
+### Hard rules
+
+- `prices_raw` is **append-only and never overwritten**. Adjustment is computed at read time from `corporate_actions`, not baked into stored prices.
+- Provide `get_adjusted(symbol, start, end)` returning a DataFrame with a cumulative adjustment factor applied.
+- `get_adjusted()` must never let a symbol with zero corporate-action coverage look identical to one verified to have zero actions. Every row it returns carries `corporate_actions_checked_at` / `corporate_actions_coverage_verified` from `symbols`, so callers (including Phase 2's harness) can distinguish "confirmed no splits/bonuses" from "we don't know."
+- Ingest must be **idempotent** — re-running a date is a no-op.
+- Delisted symbols stay in the database with `is_active = false`. Deleting them creates survivorship bias and silently inflates every future backtest.
+
+### Jobs
+
+- Prices: nightly, after market close.
+- Metadata + shares outstanding: weekly.
+- Market cap is computed (`shares × close`), not stored as a static field.
+
+### Done when
+`get_adjusted()` returns correct values across three known corporate actions verified by hand against public records, and delisted symbols are present with full history.
+
+### Data source gotchas (verified, not assumed)
+
+- **A holiday request returns HTTP 200, not 404 — serving the *previous* session's file.** Requesting 2024-08-15 (Independence Day) returns a file whose internal `DATE1` column reads `14-Aug-2024`. Trusting the 200 fabricates a phantom trading day that is a byte-identical duplicate of the prior session — caught in testing after it inserted 1886 such rows. **The file's internal date is the authority, never the requested URL.** `ingest_bhavcopy_for_date()` validates it and reports a mismatch as a non-trading day. This is what makes "bhavcopy availability defines the trading calendar" actually safe.
+- **Two bhavcopy formats.** NSE circular 62424 retired the old `cm<DD><MON><YYYY>bhav.csv.zip` format effective 2024-07-08 (last old-format day: 2024-07-05). Backfill to 2015 therefore spans two column layouts; the ingest picks the parser by date. The newer `sec_bhavdata_full_*` endpoint only goes back to ~2020, so pre-2020 history *requires* the old format.
+- **`close` is `CLOSE_PRICE`, not `LAST_PRICE`.** The new format carries both, adjacent and similar-looking. Verified against RELIANCE on 2024-08-06: `CLOSE_PRICE=2912.10` vs `LAST_PRICE=2915.55`.
+- **Unblocked hosts:** `nsearchives.nseindia.com` (bhavcopy, `content/equities/EQUITY_L.csv`) and `niftyindices.com` (`IndexConstituent/ind_*list.csv`, which includes an Industry column). **Blocked:** `www.nseindia.com/api/*` sits behind Akamai Bot Manager.
+
+### Open items (Phase 1)
+
+- **Sector/industry coverage is partial by design.** NSE does not publish one bulk file mapping every listed equity to sector/industry — only per-sectoral-index constituent lists (Nifty Auto, Nifty Bank, etc.), which cover index members only. `symbols.sector`/`industry` are populated only for symbols that appear in an NSE sectoral index; `sector_source_index` and `sector_classified_at` record which index and when, so partial coverage is visible in the data rather than silently indistinguishable from "not yet classified." Non-index symbols keep `sector`/`industry` NULL until a fuller source is found.
+- **`shares_outstanding` ingest is deferred.** The table stays in the schema so nothing downstream (e.g. market cap computation) needs restructuring later, but no ingest job populates it yet — NSE has no bulk feed for it; it requires parsing per-company quarterly shareholding-pattern filings (XBRL), which is materially heavier than the rest of Phase 1 and isn't required by this phase's done-condition. Revisit once a reliable bulk source is identified.
+- **`corporate_actions` bulk sourcing is deferred — BLOCKING for small/mid-cap strategy runs.** No unblocked bulk source exists: `nsearchives.nseindia.com` (the host that serves bhavcopy, the equity list, and sectoral index constituents without issue) has no corporate-actions archive, and the only endpoint that has one (`www.nseindia.com/api/corporates-corporateActions`) sits behind Akamai Bot Manager — confirmed by live probe (fresh `_abck`/`bm_sz` cookies, `Akamai-GRN` header, non-cached requests returning unparseable payloads). Per working rules, we do not attempt bot-detection evasion (rotating user-agents, human-timing delays, referrer spoofing) to get past it. No vendor has been brought in either. Until this is resolved: `symbols.corporate_actions_checked_at` stays NULL for every symbol, and `get_adjusted()` surfaces that as unverified coverage (see Hard rules) rather than silently implying a symbol has no splits/bonuses/dividends. **Do not run Phase 5 strategies against small/mid-cap names until real coverage exists** — an unnoticed split or bonus on a thin, low-liquidity name is exactly the kind of thing that fabricates a fake breakout/crash in the raw series and can produce a convincing but false backtest result. Large-caps are lower risk in practice (their corporate actions are well publicized and easier to spot-check manually) but are not exempt from the same unverified-coverage flag.
+
+---
+
+## Phase 2 — Backtest harness
+
+### Strategy interface
+
+```python
+class Strategy(Protocol):
+    def on_bar(self, ctx: Context) -> list[Order]: ...
+```
+
+`Context` exposes bars **only up to and including the current bar**. This must be enforced structurally — the strategy is handed a sliced/immutable view, not the full series with a date index it could accidentally read past. Add a test that asserts a strategy attempting to read a future bar raises.
+
+### Engine
+
+- Event loop over trading days.
+- Orders submitted on bar `t` fill on bar `t+1` open. No same-bar fills.
+- Track positions, cash, equity curve, per-trade log.
+- Configurable universe, date range, position sizing, max concurrent positions.
+
+### Fill assumptions
+Cross the spread on every fill. Do not fill at last-traded or mid price. Model slippage as a function of the bar's volume relative to position size; be more pessimistic outside the top 200 by market cap.
+
+### Cost model
+
+Put all rates in `harness/costs.yaml` with a comment recording the date they were checked — these change with regulation and must not be hardcoded in logic.
+
+Components to model for NSE equities:
+
+- Brokerage (delivery vs intraday differ; flat-fee-or-percentage-whichever-lower structures are common)
+- STT (differs delivery vs intraday, and buy vs sell side)
+- Exchange transaction charges
+- SEBI turnover fees
+- Stamp duty (buy side)
+- GST on brokerage + transaction charges
+- Slippage
+
+**Verify current rates against the broker's published charge list and NSE circulars before trusting any backtest output.** Do not use rates from model knowledge.
+
+### Metrics
+Trade count, win rate, average win/loss, gross return, net return after costs, CAGR, max drawdown, Sharpe, exposure, turnover. Always report gross and net side by side — the gap is usually the whole story.
+
+### Walk-forward
+Split the date range into sequential train/test windows. Any parameter tuning happens on train windows only; reported results come from test windows only. Refuse to report a single figure fitted on the whole series.
+
+### Done when
+A trivial strategy (e.g. buy-and-hold NIFTY constituents) reproduces a known benchmark return within a tolerable margin, and the look-ahead test passes.
+
+---
+
+## Phase 3 — Support/resistance and trendline detection
+
+Pure functions over a price series. No strategy logic here — this is feature generation.
+
+### Pivots
+`high[i]` is a swing high if it is the maximum over `[i-k, i+k]`, default `k=5`. Inverse for lows.
+
+**Confirmation lag:** a pivot at index `i` is not knowable until index `i+k`. Every returned pivot must carry a `confirmed_at` index, and the harness must filter on it. This is the most common source of fake S/R backtest returns.
+
+### S/R levels
+Two independent methods, both implemented:
+
+1. **Pivot clustering** — 1D KDE or histogram binning over pivot prices. Score clusters by touch count, recency weighting, and volume at touching bars.
+2. **Volume profile** — histogram total volume by price bucket over a lookback window. High-volume nodes are levels directly, no pivot step.
+
+### Trendlines
+Primary method: **convex hull**. The lower hull vertices of the price series are exactly the points a support line can pass through without being violated by any bar in the window; the upper hull gives resistance. O(n log n), deterministic, no arbitrary pair selection. Filter output segments by minimum span and slope bounds.
+
+Secondary method: RANSAC over swing lows, for tolerance to minor violations.
+
+### Constraints
+
+- **Normalise tolerance.** "Within ₹2" is meaningless across price scales. Use ATR-relative or percentage bands.
+- **Log price scale** for trendline fitting on windows longer than a year.
+- All functions take a `as_of` index and must not read beyond it.
+
+### Done when
+Levels and lines are reproducible, respect `as_of`, and render sanely on 20 manually inspected charts.
+
+---
+
+## Phase 4 — Null hypothesis validation
+
+**Gate. Nothing downstream is trustworthy until this passes.**
+
+### Synthetic data
+Generate random walks with per-symbol volatility matched to real series (bootstrap real returns, and separately GBM with matched sigma). Same length, same bar count.
+
+### Test
+Run the Phase 3 detector over 100 real symbols and 100 synthetic series. Compare:
+
+- Levels detected per series
+- Mean touch count per level
+- Forward-looking hit rate: how often price reverses within X ATR of a detected level
+
+### Interpretation
+- Real ≈ synthetic → the detector is measuring artifacts of its own algorithm, not market structure. Stop. Change the detector, not the threshold.
+- Real significantly higher → proceed.
+
+Report as a distribution comparison with a significance test, not a single number.
+
+### Done when
+The comparison is written up with numbers, and the result is stated plainly either way — including if the answer is that the detector finds nothing.
+
+---
+
+## Phase 5 — Strategy library
+
+Encode canonical TA setups as deterministic rules against the Phase 3 features. Target ~40: breakout above resistance, bounce off support, trendline break, range compression, moving-average crossovers, RSI extremes, volume-confirmed breakouts, and so on.
+
+Each strategy is a separate module with explicit parameters and a docstring stating the source of the rule.
+
+Run all through the harness with walk-forward evaluation. Produce a single comparison table: strategy × gross return × net return × drawdown × trade count.
+
+**Expect most to show no edge after costs.** That is the normal result and is a valid finding, not a failure. Do not tune parameters until something looks profitable — that is overfitting and the walk-forward split exists to catch it.
+
+### Done when
+The comparison table exists for all strategies with out-of-sample results only.
+
+---
+
+## Phase 6 — Screener and charting web app
+
+Only include strategies that survived Phase 5.
+
+- FastAPI backend over the existing database.
+- Screening endpoint: structured filters (price range, sector, industry, market cap band, volume, plus any surviving setup flags) → SQL query.
+- Nightly job runs surviving setups across the universe, stores a shortlist, emails it pre-market.
+- Chart endpoint returns OHLCV plus detected levels and trendlines for one symbol.
+- Frontend: candlestick chart with overlays. Lightweight Charts or similar.
+
+### Done when
+A morning shortlist is delivered and charts render with overlays.
+
+---
+
+## Working rules for this repo
+
+- One phase at a time. State which phase you are in before making changes.
+- Write the test before the implementation for anything in `harness/` or `detect/`.
+- Every function that touches a time series takes an explicit `as_of` and must not read beyond it. Treat any violation as a bug of the highest severity — it silently produces good-looking, worthless results.
+- Do not add configuration options, abstraction layers, or plugin systems that no current phase needs.
+- Report negative results plainly. A strategy with no edge is the expected finding.

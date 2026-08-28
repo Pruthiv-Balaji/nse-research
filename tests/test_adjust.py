@@ -1,0 +1,215 @@
+"""Unit tests for data/adjust.py using synthetic, hand-verified fixtures.
+
+These check the adjustment arithmetic itself, not real NSE data. Phase 1's
+done-condition ("verified by hand against public records") is a separate
+manual check to run once the bhavcopy + corporate-actions ingest (Tasks 5/6)
+have populated real symbols -- it can't be satisfied with fabricated
+"real-looking" numbers here.
+"""
+
+from datetime import date
+
+import pytest
+
+from data.adjust import get_adjusted
+from data.db import get_connection
+
+
+@pytest.fixture
+def db_conn():
+    conn = get_connection()
+    try:
+        yield conn
+    finally:
+        conn.rollback()  # never persist test fixture rows
+        conn.close()
+
+
+def _insert_prices(conn, symbol, rows):
+    with conn.cursor() as cur:
+        for d, o, h, l, c, v in rows:
+            cur.execute(
+                """
+                INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (symbol, d, o, h, l, c, v),
+            )
+
+
+def _insert_action(conn, symbol, ex_date, action_type, ratio_from=None, ratio_to=None, dividend_amount=None):
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO corporate_actions
+                (symbol, ex_date, action_type, ratio_from, ratio_to, dividend_amount)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (symbol, ex_date, action_type, ratio_from, ratio_to, dividend_amount),
+        )
+
+
+def _insert_symbol(conn, symbol, corporate_actions_checked_at=None):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO symbols (symbol, corporate_actions_checked_at) VALUES (%s, %s)",
+            (symbol, corporate_actions_checked_at),
+        )
+
+
+def test_bonus_halves_pre_ex_date_prices(db_conn):
+    symbol = "TESTBONUS"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 1, 5), 200, 205, 195, 200, 1000),
+            (date(2024, 1, 15), 100, 105, 95, 100, 2000),
+        ],
+    )
+    # 1:1 bonus: 1 old share -> 2 shares total
+    _insert_action(db_conn, symbol, date(2024, 1, 10), "bonus", ratio_from=1, ratio_to=2)
+
+    df = get_adjusted(symbol, date(2024, 1, 1), date(2024, 1, 31), conn=db_conn)
+    before = df[df["date"] == date(2024, 1, 5)].iloc[0]
+    after = df[df["date"] == date(2024, 1, 15)].iloc[0]
+
+    assert before["adj_factor"] == pytest.approx(0.5)
+    assert before["adj_close"] == pytest.approx(100.0)
+    assert after["adj_factor"] == pytest.approx(1.0)
+    assert after["adj_close"] == pytest.approx(100.0)
+
+
+def test_consolidation_scales_pre_ex_date_prices_up(db_conn):
+    symbol = "TESTCONSOL"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 2, 5), 20, 21, 19, 20, 500),
+            (date(2024, 2, 15), 100, 105, 95, 100, 300),
+        ],
+    )
+    # 5:1 consolidation: 5 old shares -> 1 new share
+    _insert_action(db_conn, symbol, date(2024, 2, 10), "consolidation", ratio_from=5, ratio_to=1)
+
+    df = get_adjusted(symbol, date(2024, 2, 1), date(2024, 2, 28), conn=db_conn)
+    before = df[df["date"] == date(2024, 2, 5)].iloc[0]
+    after = df[df["date"] == date(2024, 2, 15)].iloc[0]
+
+    assert before["adj_factor"] == pytest.approx(5.0)
+    assert before["adj_close"] == pytest.approx(100.0)
+    assert after["adj_factor"] == pytest.approx(1.0)
+
+
+def test_dividend_applies_total_return_factor(db_conn):
+    symbol = "TESTDIV"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 3, 1), 100, 101, 99, 100, 400),
+            (date(2024, 3, 2), 95, 96, 94, 95, 400),
+        ],
+    )
+    _insert_action(db_conn, symbol, date(2024, 3, 2), "dividend", dividend_amount=5)
+
+    df = get_adjusted(symbol, date(2024, 3, 1), date(2024, 3, 2), conn=db_conn)
+    before = df[df["date"] == date(2024, 3, 1)].iloc[0]
+    on_ex_date = df[df["date"] == date(2024, 3, 2)].iloc[0]
+
+    # factor = (prev_close - dividend) / prev_close = (100 - 5) / 100 = 0.95
+    assert before["adj_factor"] == pytest.approx(0.95)
+    assert before["adj_close"] == pytest.approx(95.0)
+    assert on_ex_date["adj_factor"] == pytest.approx(1.0)
+
+
+def test_multiple_actions_compound_correctly(db_conn):
+    symbol = "TESTMULTI"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 3, 1), 1000, 1010, 990, 1000, 100),   # before both actions
+            (date(2024, 3, 15), 500, 505, 495, 500, 200),     # after A, before B
+            (date(2024, 4, 15), 100, 105, 95, 100, 300),      # after both
+        ],
+    )
+    _insert_action(db_conn, symbol, date(2024, 3, 10), "bonus", ratio_from=1, ratio_to=2)      # factor 0.5
+    _insert_action(db_conn, symbol, date(2024, 4, 10), "split", ratio_from=1, ratio_to=5)      # factor 0.2
+
+    df = get_adjusted(symbol, date(2024, 3, 1), date(2024, 4, 30), conn=db_conn)
+    d1 = df[df["date"] == date(2024, 3, 1)].iloc[0]
+    d2 = df[df["date"] == date(2024, 3, 15)].iloc[0]
+    d3 = df[df["date"] == date(2024, 4, 15)].iloc[0]
+
+    assert d1["adj_factor"] == pytest.approx(0.5 * 0.2)
+    assert d2["adj_factor"] == pytest.approx(0.2)
+    assert d3["adj_factor"] == pytest.approx(1.0)
+
+
+def test_no_actions_returns_factor_one(db_conn):
+    symbol = "TESTPLAIN"
+    _insert_prices(db_conn, symbol, [(date(2024, 5, 1), 50, 51, 49, 50, 10)])
+
+    df = get_adjusted(symbol, date(2024, 5, 1), date(2024, 5, 1), conn=db_conn)
+    row = df.iloc[0]
+
+    assert row["adj_factor"] == pytest.approx(1.0)
+    assert row["adj_close"] == pytest.approx(50.0)
+
+
+def test_empty_range_returns_empty_frame_with_expected_columns(db_conn):
+    df = get_adjusted("NOSUCHSYMBOL", date(2024, 1, 1), date(2024, 1, 31), conn=db_conn)
+    assert df.empty
+    for col in (
+        "adj_factor",
+        "adj_open",
+        "adj_high",
+        "adj_low",
+        "adj_close",
+        "corporate_actions_checked_at",
+        "corporate_actions_coverage_verified",
+    ):
+        assert col in df.columns
+
+
+def test_coverage_defaults_to_unverified_with_no_symbols_row(db_conn):
+    # An empty corporate_actions table must not read as "confirmed no actions" --
+    # with no symbols row at all (bulk ingest hasn't touched this symbol yet),
+    # coverage must come back unverified.
+    symbol = "TESTNOSYMROW"
+    _insert_prices(db_conn, symbol, [(date(2024, 5, 1), 50, 51, 49, 50, 10)])
+
+    df = get_adjusted(symbol, date(2024, 5, 1), date(2024, 5, 1), conn=db_conn)
+    row = df.iloc[0]
+
+    assert row["corporate_actions_checked_at"] is None
+    assert row["corporate_actions_coverage_verified"] == False  # noqa: E712
+
+
+def test_coverage_defaults_to_unverified_with_symbols_row_present(db_conn):
+    # Same as above but with a symbols row that just hasn't been checked yet
+    # (corporate_actions_checked_at left NULL) -- still must read as unverified.
+    symbol = "TESTUNCHECKED"
+    _insert_symbol(db_conn, symbol, corporate_actions_checked_at=None)
+    _insert_prices(db_conn, symbol, [(date(2024, 5, 1), 50, 51, 49, 50, 10)])
+
+    df = get_adjusted(symbol, date(2024, 5, 1), date(2024, 5, 1), conn=db_conn)
+    row = df.iloc[0]
+
+    assert row["corporate_actions_checked_at"] is None
+    assert row["corporate_actions_coverage_verified"] == False  # noqa: E712
+
+
+def test_coverage_verified_when_symbol_has_been_checked(db_conn):
+    symbol = "TESTCHECKED"
+    checked_at = date(2024, 6, 1)
+    _insert_symbol(db_conn, symbol, corporate_actions_checked_at=checked_at)
+    _insert_prices(db_conn, symbol, [(date(2024, 5, 1), 50, 51, 49, 50, 10)])
+
+    df = get_adjusted(symbol, date(2024, 5, 1), date(2024, 5, 1), conn=db_conn)
+    row = df.iloc[0]
+
+    assert row["corporate_actions_checked_at"] == checked_at
+    assert row["corporate_actions_coverage_verified"] == True  # noqa: E712
