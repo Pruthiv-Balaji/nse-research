@@ -263,3 +263,26 @@ A morning shortlist is delivered and charts render with overlays.
 - Every function that touches a time series takes an explicit `as_of` and must not read beyond it. Treat any violation as a bug of the highest severity — it silently produces good-looking, worthless results.
 - Do not add configuration options, abstraction layers, or plugin systems that no current phase needs.
 - Report negative results plainly. A strategy with no edge is the expected finding.
+
+---
+
+## Future Enhancements — Backlog
+
+**This is a backlog, not a plan.** Nothing here is current work and nothing here gets built early. Each item is gated on its prerequisite phase being both *complete* and *proven* — meaning that phase's done-condition is met, not merely that its code exists. Each item also needs its own done-condition written before implementation starts.
+
+Everything above still governs: the non-goals stand, the phase order stands, and the no-premature-abstraction rule stands. In particular, do not add scaffolding, config surface, or abstraction layers to earlier phases in anticipation of anything listed here.
+
+### Depends on Phase 3 (S/R and trendline detection)
+
+- **Multi-timeframe confluence.** Detect S/R levels independently at daily and weekly resolution, then cross-check for overlap. A level confirmed on both timeframes is a stronger signal than either alone. Both resolutions must respect the same `as_of` discipline — a weekly bar is only knowable once its final constituent daily bar has closed.
+- **Volume-weighted level strength.** Add volume-at-touch as a third weight in pivot clustering, alongside touch count and recency.
+
+### Depends on Phase 5 (strategy library)
+
+- **Regime detection.** Tag periods as trending vs ranging (e.g. ADX-based) and report strategy performance conditioned on regime rather than pooled. Note that conditioning multiplies the number of reported results, which increases multiple-comparisons risk — regime splits must be decided on train windows, never chosen after seeing which split flatters a strategy.
+- **Portfolio-level backtest metrics.** Cross-strategy correlation and combined drawdown when several strategies run concurrently, rather than per-strategy metrics alone. Two strategies that each look survivable can be the same bet wearing different clothes.
+- **Sentiment as a feature column.** A daily sentiment score derived from news/filings, stored alongside price data and consumed by deterministic rules. This does **not** relax the no-LLM-in-signal-path rule: the score is an input feature, the decision rule stays deterministic Python. Two hard requirements follow from the rest of this spec — (a) scores must be point-in-time, carrying the timestamp the underlying news was public, or the whole series is look-ahead contaminated; and (b) if the score is model-generated, the generated scores must be frozen and versioned on disk, because a backtest over a non-reproducible feature cannot be re-run or trusted.
+
+### Depends on Phase 1 being stable for equities first
+
+- **F&O data as a second asset class.** NSE bhavcopy also publishes derivatives, reachable through the same ingest pipeline, adding open interest and put-call ratio as candidate features. Do not start this until the equity data layer is complete and its done-condition is met — including corporate-actions coverage, since a second asset class widens the same unverified-coverage hole rather than closing it.
