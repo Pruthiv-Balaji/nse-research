@@ -1,7 +1,7 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
-import sys
+import logging
 import time
 from collections import Counter
 from datetime import date, timedelta
@@ -13,6 +13,10 @@ from data.ingest_prices import ingest_bhavcopy_for_date
 # before any request is made, so a resumed backfill costs nothing for the
 # stretch it already covered.
 _FETCH_DELAY_SECONDS = 0.4
+_MAX_ATTEMPTS = 3
+_BACKOFF_SECONDS = 2.0
+
+log = logging.getLogger(__name__)
 
 
 def trading_days_ingested(conn=None) -> set[date]:
@@ -31,7 +35,16 @@ def trading_days_ingested(conn=None) -> set[date]:
             conn.close()
 
 
-def backfill(start: date, end: date, delay: float = _FETCH_DELAY_SECONDS, verbose: bool = True) -> Counter:
+def backfill(
+    start: date,
+    end: date,
+    delay: float = _FETCH_DELAY_SECONDS,
+    verbose: bool = True,
+    ingest=ingest_bhavcopy_for_date,
+    max_attempts: int = _MAX_ATTEMPTS,
+    backoff: float = _BACKOFF_SECONDS,
+    sleep=time.sleep,
+) -> tuple[Counter, list[date]]:
     """Walk [start, end] inserting each day's bhavcopy.
 
     Weekends are skipped locally (NSE never trades them, and it saves ~2/7 of
@@ -39,30 +52,48 @@ def backfill(start: date, end: date, delay: float = _FETCH_DELAY_SECONDS, verbos
     is recorded as a non-trading day rather than an error. Each date commits
     independently, so an interrupted run resumes cleanly -- already-ingested
     dates short-circuit before any network call.
+
+    A failing date is retried up to `max_attempts` times with exponential
+    backoff, then skipped and reported in the returned failed-date list; one
+    bad day never aborts the run. Re-running the same range retries them.
     """
     counts = Counter()
+    failed: list[date] = []
     dt = start
     while dt <= end:
         if dt.weekday() >= 5:  # Sat/Sun
             dt += timedelta(days=1)
             continue
 
-        try:
-            result = ingest_bhavcopy_for_date(dt)
+        result = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                result = ingest(dt)
+                break
+            except Exception as exc:
+                if attempt == max_attempts:
+                    counts["error"] += 1
+                    failed.append(dt)
+                    log.error("%s FAILED after %d attempts: %r", dt, attempt, exc)
+                else:
+                    log.warning("%s attempt %d/%d failed: %r", dt, attempt, max_attempts, exc)
+                    sleep(backoff * 2 ** (attempt - 1))
+
+        if result is not None:
             counts[result.status] += 1
             if result.status == "inserted":
                 counts["rows"] += result.rows
                 if delay:
-                    time.sleep(delay)
+                    sleep(delay)
             if verbose and result.status != "already_present":
-                print(f"{dt} {result.status} {result.rows or ''}".rstrip(), flush=True)
-        except Exception as exc:  # keep going; a single bad day must not kill a long backfill
-            counts["error"] += 1
-            print(f"{dt} ERROR {exc!r}", file=sys.stderr, flush=True)
+                log.info("%s %s %s", dt, result.status, result.rows or "")
+                done = counts["inserted"]
+                if result.status == "inserted" and done % 100 == 0:
+                    log.info("progress: %d days inserted, %d rows, through %s", done, counts["rows"], dt)
 
         dt += timedelta(days=1)
 
-    return counts
+    return counts, failed
 
 
 def main() -> None:
@@ -70,12 +101,26 @@ def main() -> None:
     parser.add_argument("--start", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument("--end", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument("--delay", type=float, default=_FETCH_DELAY_SECONDS)
+    parser.add_argument("--log-file", default="backfill.log")
     args = parser.parse_args()
 
-    counts = backfill(args.start, args.end, delay=args.delay)
-    print("\n--- summary ---")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.StreamHandler(), logging.FileHandler(args.log_file, encoding="utf-8")],
+    )
+
+    counts, failed = backfill(args.start, args.end, delay=args.delay)
+
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*), count(DISTINCT date) FROM prices_raw")
+        total_rows, total_days = cur.fetchone()
+
+    log.info("--- summary ---")
     for key in ("inserted", "already_present", "non_trading_day", "error", "rows"):
-        print(f"{key}: {counts[key]}")
+        log.info("%s: %d", key, counts[key])
+    log.info("failed after retries: %s", [d.isoformat() for d in failed] or "none")
+    log.info("prices_raw total: %d rows across %d trading days", total_rows, total_days)
 
 
 if __name__ == "__main__":
