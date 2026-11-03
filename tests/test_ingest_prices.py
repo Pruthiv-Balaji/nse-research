@@ -15,10 +15,10 @@ import pytest
 from data.db import get_connection
 from data.ingest_prices import SeriesCollisionError, ingest_bhavcopy_for_date
 
-# Fixture dates are SUNDAYS, deliberately: NSE never trades them, backfill()
-# skips weekends outright, and a direct call for one gets a date-mismatched
-# file and bails. So these dates can never hold real rows, and these tests
-# cannot collide with ingested data no matter what has been backfilled.
+# Fixture dates are SUNDAYS, deliberately: NSE almost never trades them (the
+# few special weekend sessions are known and none falls on these dates), and a
+# live request for one gets a date-mismatched file and bails. So these dates
+# hold no real rows, and these tests cannot collide with ingested data.
 # Each is also on the correct side of the 2024-07-08 format cutover.
 _OLD_ERA_DATE = date(2020, 1, 5)  # Sunday, before the cutover
 _NEW_ERA_DATE = date(2024, 8, 4)  # Sunday, after the cutover

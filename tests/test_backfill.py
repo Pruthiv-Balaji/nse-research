@@ -107,7 +107,7 @@ def test_series_collision_is_not_retried_and_is_reported():
     assert failed == [date(2024, 8, 14)]
 
 
-def test_weekends_skipped_and_no_retry_on_clean_results():
+def test_weekends_are_attempted_and_a_miss_is_counted_separately():
     calls = []
 
     def ingest(dt):
@@ -115,5 +115,38 @@ def test_weekends_skipped_and_no_retry_on_clean_results():
         return IngestResult(status="non_trading_day")
 
     counts, failed = _run(ingest, start=date(2024, 8, 16), end=date(2024, 8, 19))
-    assert calls == [date(2024, 8, 16), date(2024, 8, 19)]
-    assert failed == [] and counts["non_trading_day"] == 2
+    assert calls == [date(2024, 8, 16), date(2024, 8, 17), date(2024, 8, 18), date(2024, 8, 19)]
+    assert failed == []
+    assert counts["non_trading_day"] == 2  # Fri + Mon
+    assert counts["weekend_no_session"] == 2  # Sat + Sun, kept out of the weekday count
+
+
+def test_weekend_session_is_reported_to_the_callback_and_weekdays_are_not():
+    def ingest(dt):
+        return IngestResult(status="inserted", rows=10)
+
+    found = []
+    backfill(
+        date(2024, 8, 16), date(2024, 8, 19), delay=0, verbose=False, ingest=ingest,
+        backoff=0, sleep=lambda s: None, on_weekend_session=found.append,
+    )
+    assert found == [date(2024, 8, 17), date(2024, 8, 18)]
+
+
+def test_record_weekend_session_is_idempotent_and_keeps_an_existing_label():
+    from data.backfill import record_weekend_session
+    from data.db import get_connection
+
+    dt = date(2099, 1, 3)
+    conn = get_connection()
+    try:
+        record_weekend_session(dt, conn=conn)
+        with conn.cursor() as cur:
+            cur.execute("UPDATE special_sessions SET reason = 'budget', reason_verified = true WHERE date = %s", (dt,))
+        record_weekend_session(dt, conn=conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT reason, reason_verified FROM special_sessions WHERE date = %s", (dt,))
+            assert cur.fetchall() == [("budget", True)]
+    finally:
+        conn.rollback()
+        conn.close()

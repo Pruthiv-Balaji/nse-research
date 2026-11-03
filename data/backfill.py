@@ -43,6 +43,31 @@ def trading_days_ingested(conn=None) -> set[date]:
             conn.close()
 
 
+def record_weekend_session(dt: date, conn=None) -> None:
+    """Note in special_sessions that NSE held a session on weekend day `dt`.
+
+    Inserted unlabelled and unverified; the label is set by hand afterwards and
+    an existing row is never overwritten.
+    """
+    owns_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO special_sessions (date, reason, reason_verified)
+                VALUES (%s, 'unlabelled', false)
+                ON CONFLICT (date) DO NOTHING
+                """,
+                (dt,),
+            )
+        if owns_conn:
+            conn.commit()
+    finally:
+        if owns_conn:
+            conn.close()
+
+
 def backfill(
     start: date,
     end: date,
@@ -54,12 +79,15 @@ def backfill(
     sleep=time.sleep,
     second_pass_attempts: int = _SECOND_PASS_ATTEMPTS,
     second_pass_wait: float = _SECOND_PASS_WAIT_SECONDS,
+    on_weekend_session=record_weekend_session,
 ) -> tuple[Counter, list[date]]:
     """Walk [start, end] inserting each day's bhavcopy.
 
-    Weekends are skipped locally (NSE never trades them, and it saves ~2/7 of
-    all requests); every weekday is attempted, and a day NSE has no file for
-    is recorded as a non-trading day rather than an error. Each date commits
+    Every calendar day is attempted, because NSE does hold special sessions on
+    weekends (budget day, Muhurat, DR drills). A weekend with no matching file
+    is only counted ("weekend_no_session"), not logged; one with a session is
+    ingested like any day and passed to `on_weekend_session`. A weekday NSE has
+    no file for is recorded as a non-trading day rather than an error. Each date commits
     independently, so an interrupted run resumes cleanly -- already-ingested
     dates short-circuit before any network call.
 
@@ -77,11 +105,21 @@ def backfill(
     collided: set[date] = set()
 
     def record(dt, result):
+        weekend = dt.weekday() >= 5
+        if weekend and result.status == "non_trading_day":
+            counts["weekend_no_session"] += 1
+            if delay:
+                sleep(delay)
+            return
         counts[result.status] += 1
         if result.status == "inserted":
             counts["rows"] += result.rows
             if delay:
                 sleep(delay)
+            if weekend:
+                counts["weekend_sessions"] += 1
+                on_weekend_session(dt)
+                log.info("WEEKEND SESSION %s (%s): %d rows", dt, dt.strftime("%a"), result.rows)
         if verbose and result.status != "already_present":
             log.info("%s %s %s", dt, result.status, result.rows or "")
             done = counts["inserted"]
@@ -89,10 +127,6 @@ def backfill(
                 log.info("progress: %d days inserted, %d rows, through %s", done, counts["rows"], dt)
     dt = start
     while dt <= end:
-        if dt.weekday() >= 5:  # Sat/Sun
-            dt += timedelta(days=1)
-            continue
-
         result = None
         for attempt in range(1, max_attempts + 1):
             try:
@@ -153,7 +187,7 @@ def main() -> None:
         total_rows, total_days = cur.fetchone()
 
     log.info("--- summary ---")
-    for key in ("inserted", "already_present", "non_trading_day", "error", "rows"):
+    for key in ("inserted", "already_present", "non_trading_day", "weekend_no_session", "weekend_sessions", "error", "rows"):
         log.info("%s: %d", key, counts[key])
     log.info("failed after retries: %s", [d.isoformat() for d in failed] or "none")
     log.info("prices_raw total: %d rows across %d trading days", total_rows, total_days)

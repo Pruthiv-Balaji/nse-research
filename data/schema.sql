@@ -56,5 +56,14 @@ CREATE TABLE IF NOT EXISTS shares_outstanding (
   PRIMARY KEY (symbol, as_of)
 );
 
+-- Sessions NSE held on a Saturday or Sunday (budget day, Muhurat, DR drills, ...).
+-- Their bars sit in prices_raw like any other; this table lets Phase 2 tell them
+-- apart. reason_verified is false where the label is inferred, not sourced.
+CREATE TABLE IF NOT EXISTS special_sessions (
+  date DATE PRIMARY KEY,
+  reason TEXT NOT NULL,
+  reason_verified BOOLEAN NOT NULL DEFAULT false
+);
+
 CREATE INDEX IF NOT EXISTS idx_prices_raw_date ON prices_raw (date);
 CREATE INDEX IF NOT EXISTS idx_corporate_actions_symbol ON corporate_actions (symbol);
