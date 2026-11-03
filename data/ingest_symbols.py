@@ -33,6 +33,9 @@ _SECTORAL_INDICES: tuple[tuple[str, str, str], ...] = (
     ("consumerdurables", "Consumer Durables", "NIFTY CONSUMER DURABLES"),
 )
 
+# A symbol with a bar this many sessions old (or newer) counts as still trading.
+_ACTIVE_WINDOW_SESSIONS = 5
+
 _HEADERS = {
     "user-agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -106,15 +109,22 @@ def ingest_symbols(conn=None, fetch_equity_list=None, fetch_index=None, classifi
 
     Three things happen, in order:
 
-    1. Every currently-listed equity is upserted with is_active = true.
+    1. Every currently-listed equity is upserted (name, ISIN, listing date).
     2. Sector/industry is overlaid for symbols appearing in a sectoral index.
        Coverage is partial by design -- NSE publishes no bulk sector file --
        so non-index symbols keep NULL sector/industry, with
        sector_source_index recording where a classification did come from.
-    3. Any symbol with price history but absent from the equity list is
-       recorded with is_active = false. These are delisted names; they must
+    3. Any symbol with price history but no row yet is added, then is_active
+       is recomputed for every row: active iff the symbol is on the current
+       equity list OR has a bar within the last _ACTIVE_WINDOW_SESSIONS
+       sessions. The second clause keeps ETFs (traded in the EQ series but
+       not on EQUITY_L.csv) from being mislabelled delisted. Delisted names
        stay in the database with their history intact, because dropping them
        is precisely the survivorship bias that inflates every backtest.
+
+    is_active is a CURRENT-STATE flag only. Backtest universes must come from
+    per-date bar existence in prices_raw, never from this column. It depends
+    on prices_raw being current, so run it after the nightly price ingest.
 
     corporate_actions_checked_at is never written here -- coverage stays
     unverified until a real corporate-actions source exists.
@@ -170,7 +180,8 @@ def ingest_symbols(conn=None, fetch_equity_list=None, fetch_index=None, classifi
                 ],
             )
 
-            # Delisted: has price history, absent from the current equity list.
+            # Symbols with price history but no row yet (ETFs, delisted names).
+            # Inserted inactive; the activity rule below decides which are live.
             cur.execute(
                 """
                 INSERT INTO symbols (symbol, is_active, updated_at)
@@ -181,7 +192,35 @@ def ingest_symbols(conn=None, fetch_equity_list=None, fetch_index=None, classifi
                 """,
                 (now,),
             )
-            delisted_added = cur.rowcount
+            unlisted_added = cur.rowcount
+
+            # Sessions are distinct dates in prices_raw, not calendar days, so
+            # the window follows the bhavcopy-derived trading calendar. The
+            # cutoff is the oldest of the last (N + 1) sessions: a bar on or
+            # after it is at most N sessions old.
+            cur.execute(
+                "SELECT min(date) FROM"
+                " (SELECT DISTINCT date FROM prices_raw ORDER BY date DESC LIMIT %s) t",
+                (_ACTIVE_WINDOW_SESSIONS + 1,),
+            )
+            cutoff = cur.fetchone()[0] or date.max  # empty prices_raw: nothing is recent
+
+            # Recomputed for every row on every run, so a symbol can flip
+            # active -> inactive as well as back.
+            cur.execute(
+                """
+                WITH recent AS (SELECT DISTINCT symbol FROM prices_raw WHERE date >= %s)
+                UPDATE symbols s
+                   SET is_active = want.active, updated_at = %s
+                  FROM (SELECT s2.symbol,
+                               (s2.symbol = ANY(%s) OR r.symbol IS NOT NULL) AS active
+                          FROM symbols s2
+                          LEFT JOIN recent r ON r.symbol = s2.symbol) want
+                 WHERE s.symbol = want.symbol
+                   AND s.is_active IS DISTINCT FROM want.active
+                """,
+                (cutoff, now, list(listed["symbol"])),
+            )
 
         if owns_conn:
             conn.commit()
@@ -200,7 +239,7 @@ def ingest_symbols(conn=None, fetch_equity_list=None, fetch_index=None, classifi
     return {
         "listed": len(listed),
         "classified": classified,
-        "delisted_added": delisted_added,
+        "unlisted_added": unlisted_added,
         "total": total,
         "active": active,
     }

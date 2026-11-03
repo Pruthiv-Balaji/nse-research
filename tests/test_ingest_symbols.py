@@ -128,12 +128,78 @@ def test_symbol_with_history_but_absent_from_equity_list_is_marked_delisted(db_c
         assert cur.fetchone()[0] == 1
 
 
+# Ten synthetic sessions far in the future, so they are always the latest
+# sessions in prices_raw regardless of real data. The gaps are deliberately
+# irregular: the activity window counts distinct session dates, not calendar
+# days, and the 5-sessions-old date below is 19 calendar days before the last.
+_SESSIONS = [
+    date(2099, 1, 2), date(2099, 1, 3), date(2099, 1, 4), date(2099, 1, 15),
+    date(2099, 1, 16), date(2099, 1, 17), date(2099, 1, 25), date(2099, 1, 28),
+    date(2099, 1, 29), date(2099, 2, 4),
+]
+
+
+def _bar(conn, symbol, dt):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)"
+            " VALUES (%s, %s, 1, 1, 1, 1, 1)",
+            (symbol, dt),
+        )
+
+
+def _make_sessions(conn):
+    for dt in _SESSIONS:
+        _bar(conn, "ZTESTCAL", dt)
+
+
+def test_off_list_symbol_trading_on_latest_session_is_active(db_conn):
+    # ETFs trade in the EQ series but are absent from EQUITY_L.csv; they are
+    # still trading and must not be labelled delisted.
+    _make_sessions(db_conn)
+    _bar(db_conn, "ZTESTETF", _SESSIONS[-1])
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTETF")[8] is True
+
+
+def test_bar_exactly_five_sessions_old_is_active(db_conn):
+    _make_sessions(db_conn)
+    _bar(db_conn, "ZTESTAGE5", _SESSIONS[-1 - 5])
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTAGE5")[8] is True
+
+
+def test_bar_six_sessions_old_is_inactive(db_conn):
+    _make_sessions(db_conn)
+    _bar(db_conn, "ZTESTAGE6", _SESSIONS[-1 - 6])
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTAGE6")[8] is False
+
+
+def test_symbol_that_stopped_trading_flips_from_active_to_inactive(db_conn):
+    # A symbol active on an earlier run must go inactive once it is off the
+    # equity list and has no recent bars; nothing else ever clears the flag.
+    _make_sessions(db_conn)
+    _bar(db_conn, "ZTESTSTALE", date(2019, 5, 1))
+    with db_conn.cursor() as cur:
+        cur.execute("INSERT INTO symbols (symbol, is_active) VALUES ('ZTESTSTALE', true)")
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTSTALE")[8] is False
+
+
+def test_listed_symbol_with_no_bars_stays_active(db_conn):
+    _make_sessions(db_conn)
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTPLAIN")[8] is True
+
+
 def test_rerun_is_idempotent(db_conn):
     first = _run(db_conn)
     second = _run(db_conn)
     assert first["total"] == second["total"]
     assert first["classified"] == second["classified"]
-    assert second["delisted_added"] == 0
+    assert first["active"] == second["active"]
+    assert second["unlisted_added"] == 0
 
 
 def test_relisted_symbol_flips_back_to_active(db_conn):
