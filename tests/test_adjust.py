@@ -25,15 +25,15 @@ def db_conn():
         conn.close()
 
 
-def _insert_prices(conn, symbol, rows):
+def _insert_prices(conn, symbol, rows, series="EQ"):
     with conn.cursor() as cur:
         for d, o, h, l, c, v in rows:
             cur.execute(
                 """
-                INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (symbol, d, o, h, l, c, v),
+                (symbol, d, o, h, l, c, v, series),
             )
 
 
@@ -55,6 +55,15 @@ def _insert_symbol(conn, symbol, corporate_actions_checked_at=None):
             "INSERT INTO symbols (symbol, corporate_actions_checked_at) VALUES (%s, %s)",
             (symbol, corporate_actions_checked_at),
         )
+
+
+def test_adjusted_bars_carry_their_series(db_conn):
+    # A stock can move EQ -> BE over time; the harness filters on series, so
+    # get_adjusted must expose it per bar.
+    _insert_prices(db_conn, "TESTSERIES", [(date(2024, 1, 5), 10, 11, 9, 10, 100)], series="EQ")
+    _insert_prices(db_conn, "TESTSERIES", [(date(2024, 1, 8), 10, 11, 9, 10, 100)], series="BE")
+    out = get_adjusted("TESTSERIES", date(2024, 1, 1), date(2024, 1, 31), conn=db_conn)
+    assert list(out["series"]) == ["EQ", "BE"]
 
 
 def test_bonus_halves_pre_ex_date_prices(db_conn):

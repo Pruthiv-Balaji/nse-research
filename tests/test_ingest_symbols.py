@@ -115,8 +115,8 @@ def test_symbol_with_history_but_absent_from_equity_list_is_marked_delisted(db_c
     # with is_active = false and keep their price history.
     with db_conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)"
-            " VALUES ('ZTESTGONE', %s, 1, 1, 1, 1, 1)",
+            "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)"
+            " VALUES ('ZTESTGONE', %s, 1, 1, 1, 1, 1, 'EQ')",
             (date(2019, 5, 1),),
         )
 
@@ -142,8 +142,8 @@ _SESSIONS = [
 def _bar(conn, symbol, dt):
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)"
-            " VALUES (%s, %s, 1, 1, 1, 1, 1)",
+            "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)"
+            " VALUES (%s, %s, 1, 1, 1, 1, 1, 'EQ')",
             (symbol, dt),
         )
 

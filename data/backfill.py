@@ -7,14 +7,18 @@ from collections import Counter
 from datetime import date, timedelta
 
 from data.db import get_connection
-from data.ingest_prices import ingest_bhavcopy_for_date
+from data.ingest_prices import SeriesCollisionError, ingest_bhavcopy_for_date
 
 # Politeness delay between network fetches. Days already in the DB are skipped
 # before any request is made, so a resumed backfill costs nothing for the
 # stretch it already covered.
 _FETCH_DELAY_SECONDS = 0.4
-_MAX_ATTEMPTS = 3
-_BACKOFF_SECONDS = 2.0
+# 5 attempts with 5/10/20/40 s waits (75 s) rides out the DNS and connection
+# resets seen on this machine; 3 attempts at 2/4 s did not (the 2019-04-01,
+# 2020-12-16 and 2021-10-22 failures in the first backfill, and three canary
+# dates).
+_MAX_ATTEMPTS = 5
+_BACKOFF_SECONDS = 5.0
 
 log = logging.getLogger(__name__)
 
@@ -71,10 +75,11 @@ def backfill(
                 result = ingest(dt)
                 break
             except Exception as exc:
-                if attempt == max_attempts:
+                if attempt == max_attempts or isinstance(exc, SeriesCollisionError):
                     counts["error"] += 1
                     failed.append(dt)
-                    log.error("%s FAILED after %d attempts: %r", dt, attempt, exc)
+                    log.error("%s FAILED after %d attempt(s): %r", dt, attempt, exc)
+                    break  # a collision is deterministic; retrying cannot help
                 else:
                     log.warning("%s attempt %d/%d failed: %r", dt, attempt, max_attempts, exc)
                     sleep(backoff * 2 ** (attempt - 1))

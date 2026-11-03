@@ -69,6 +69,7 @@ prices_raw (
   date DATE,
   open NUMERIC, high NUMERIC, low NUMERIC, close NUMERIC,
   volume BIGINT,
+  series TEXT NOT NULL,       -- NSE series of the bar: EQ | BE | BZ. One bar per symbol per date, so a symbol is never in two series on the same date; a file that says otherwise is rejected, not silently resolved.
   PRIMARY KEY (symbol, date)
 )
 
@@ -127,6 +128,8 @@ shares_outstanding (
 - **ETFs are in `symbols` and `prices_raw` but untagged.** Bhavcopy's EQ series includes ETFs (BANKBEES, GOLDBEES, LIQUIDBEES, ...) — about 350 of them as of the 2015–2026-10 backfill — and they are indistinguishable from operating companies in the schema. Phase 2 must define the backtest universe so ETFs are excluded (or tagged via a new column then); until it does, any universe built from all symbols includes them.
 - **Renames look like delistings.** A symbol change ends the old symbol's history and starts a new one, so it appears as one delisting plus one new listing. The ~850 inactive symbols with no recent bar are therefore an *upper bound* on true delistings; the count of renames hasn't been measured. Resolving them would need an ISIN-based match (the old-format bhavcopy carries ISIN; the new format does not). Until then, a rename is a survivorship-bias source in both directions.
 - **Only the EQ series is ingested.** `ingest_bhavcopy_for_date` keeps `SERIES == 'EQ'` and drops BE (trade-for-trade), BZ and SM. A stock moved from EQ to BE therefore stops having bars and can look delisted, and stocks that sat in BE for their whole life are absent entirely. Measured on the equity list at the 2026-10 backfill: 199 BE and 33 BZ listed symbols, and 168 of the 284 listed symbols with no bar in the last 5 sessions are BE/BZ. BE/BZ names skew toward distressed companies, so this is a survivorship-bias source that makes the surviving universe look healthier than reality. Not fixed; a decision on whether to ingest those series is needed before Phase 2 universe rules are trusted.
+
+- **SM (SME-platform) series is excluded from ingest — decide in Phase 2 whether SME-platform symbols belong in the tradable universe.** SM is the largest series after BE (~125 rows/day in a 50-date sample), and SME listings are thin and illiquid, so excluding them is the conservative default. But it carries the same survivorship question as BE/BZ did: SME names that delist or migrate to the main board vanish from the data. Not ingested until Phase 2 defines the universe rules. Other series (ST, GB, GS, N*, ...) are bonds, notes or other instruments and stay out.
 
 ---
 

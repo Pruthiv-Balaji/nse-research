@@ -48,7 +48,7 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT date, open, high, low, close, volume
+                SELECT date, open, high, low, close, volume, series
                 FROM prices_raw
                 WHERE symbol = %s AND date BETWEEN %s AND %s
                 ORDER BY date

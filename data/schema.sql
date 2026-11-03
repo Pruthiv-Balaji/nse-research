@@ -27,8 +27,17 @@ CREATE TABLE IF NOT EXISTS prices_raw (
   low NUMERIC,
   close NUMERIC,
   volume BIGINT,
+  series TEXT NOT NULL,  -- NSE series of this bar: EQ | BE | BZ. A symbol has one bar per date, so it is never in two series on the same date.
   PRIMARY KEY (symbol, date)
 );
+
+-- Additive migration for databases created before this column existed. Every
+-- pre-existing row was ingested EQ-only, so 'EQ' is true by construction. A
+-- constant default is a metadata-only change (no rewrite, no row updates, so
+-- prices_raw stays append-only); the default is then dropped so every future
+-- insert must state its series.
+ALTER TABLE prices_raw ADD COLUMN IF NOT EXISTS series TEXT NOT NULL DEFAULT 'EQ';
+ALTER TABLE prices_raw ALTER COLUMN series DROP DEFAULT;
 
 CREATE TABLE IF NOT EXISTS corporate_actions (
   symbol TEXT,

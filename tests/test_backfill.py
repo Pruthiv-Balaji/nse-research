@@ -1,7 +1,7 @@
 from datetime import date
 
 from data.backfill import backfill
-from data.ingest_prices import IngestResult
+from data.ingest_prices import IngestResult, SeriesCollisionError
 
 
 def _run(ingest, start=date(2024, 8, 12), end=date(2024, 8, 16), max_attempts=3):
@@ -35,6 +35,20 @@ def test_persistent_failure_is_skipped_not_fatal():
     counts, failed = _run(ingest)
     assert failed == [date(2024, 8, 14)]
     assert counts["inserted"] == 4 and counts["error"] == 1
+
+
+def test_series_collision_is_not_retried_and_is_reported():
+    calls = []
+
+    def ingest(dt):
+        calls.append(dt)
+        if dt == date(2024, 8, 14):
+            raise SeriesCollisionError("ABC in EQ and BE")
+        return IngestResult(status="inserted", rows=10)
+
+    counts, failed = _run(ingest)
+    assert calls.count(date(2024, 8, 14)) == 1  # deterministic: retrying cannot help
+    assert failed == [date(2024, 8, 14)]
 
 
 def test_weekends_skipped_and_no_retry_on_clean_results():

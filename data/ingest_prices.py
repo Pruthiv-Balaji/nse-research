@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import io
 import zipfile
@@ -18,7 +18,19 @@ from data.db import get_connection
 # column layout continuously from 2020-01-02 to today.
 _OLD_FORMAT_CUTOVER = date(2024, 7, 8)
 
-_EQUITY_SERIES = {"EQ"}
+# Series kept per bar and recorded in prices_raw.series. BE (trade-for-trade)
+# and BZ (non-compliant) names skew distressed, so dropping them biases the
+# universe toward survivors. Every other series (SM/ST SME platform, GB/GS
+# bonds, N* notes, ...) is deliberately excluded.
+_INGESTED_SERIES = ("EQ", "BE", "BZ")
+
+
+class SeriesCollisionError(ValueError):
+    """A symbol appears in more than one ingested series (or twice) in one file.
+
+    (symbol, date) is the primary key, so ON CONFLICT DO NOTHING would drop the
+    extra row silently. Surfaced instead so the date can be inspected.
+    """
 
 
 @dataclass
@@ -61,7 +73,7 @@ def _clean_symbol_series(df: pd.DataFrame) -> pd.DataFrame:
     df.columns = df.columns.str.strip()
     df["SYMBOL"] = df["SYMBOL"].str.strip()
     df["SERIES"] = df["SERIES"].str.strip()
-    return df[df["SERIES"].isin(_EQUITY_SERIES)]
+    return df[df["SERIES"].isin(_INGESTED_SERIES)]
 
 
 # NSE is not consistent about how it renders the date inside old-format
@@ -99,6 +111,7 @@ def _parse_old_format(text: str) -> tuple[pd.DataFrame, date]:
             "low": df["LOW"],
             "close": df["CLOSE"],
             "volume": df["TOTTRDQTY"],
+            "series": df["SERIES"],
         }
     )
     return bars, file_date
@@ -117,19 +130,29 @@ def _parse_new_format(text: str) -> tuple[pd.DataFrame, date]:
             "low": df["LOW_PRICE"],
             "close": df["CLOSE_PRICE"],
             "volume": df["TTL_TRD_QNTY"],
+            "series": df["SERIES"],
         }
     )
     return bars, file_date
 
 
 def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
-    """Fetch + store one day's EQ-series bhavcopy into prices_raw.
+    """Fetch + store one day's EQ/BE/BZ-series bhavcopy into prices_raw.
 
-    Idempotent: if prices_raw already has any row for `dt`, the network fetch
-    is skipped entirely and "already_present" is returned. That short-circuit
-    is only safe because a day's rows are inserted in a single transaction
-    (rollback on any failure) -- so "a row exists for this date" always means
-    "this date is fully ingested", never a partial write.
+    Idempotent: if prices_raw already holds a BE or BZ row for `dt`, the
+    network fetch is skipped entirely and "already_present" is returned. That
+    short-circuit is only safe because a day's rows are inserted in a single
+    transaction (rollback on any failure) -- so "a BE/BZ row exists for this
+    date" always means "this date was ingested under the all-series rule",
+    never a partial write. An EQ-only date (ingested before BE/BZ were kept)
+    does not count: it is re-fetched and gains its BE/BZ rows, while the
+    existing EQ rows are left untouched (ON CONFLICT DO NOTHING -- prices_raw
+    is append-only). A date that genuinely has no BE/BZ rows is simply
+    re-fetched on each run, which is harmless.
+
+    `rows` in the result is the number of rows actually inserted, not the
+    number in the file. Raises SeriesCollisionError, writing nothing, if a
+    symbol appears more than once in the file.
 
     Returns "non_trading_day" (not an error) when NSE has no bhavcopy for
     `dt` -- the trading calendar is derived from bhavcopy availability itself,
@@ -144,7 +167,10 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
     conn = conn or get_connection()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM prices_raw WHERE date = %s LIMIT 1", (dt,))
+            cur.execute(
+                "SELECT 1 FROM prices_raw WHERE date = %s AND series IN ('BE', 'BZ') LIMIT 1",
+                (dt,),
+            )
             if cur.fetchone() is not None:
                 return IngestResult(status="already_present")
 
@@ -164,8 +190,13 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
         if file_date != dt:
             return IngestResult(status="non_trading_day")
 
+        dup = bars[bars.duplicated("symbol", keep=False)]
+        if not dup.empty:
+            detail = sorted(set(zip(dup["symbol"], dup["series"])))
+            raise SeriesCollisionError(f"{dt}: symbol repeated within one bhavcopy file: {detail}")
+
         rows = [
-            (r.symbol, dt, float(r.open), float(r.high), float(r.low), float(r.close), int(r.volume))
+            (r.symbol, dt, float(r.open), float(r.high), float(r.low), float(r.close), int(r.volume), r.series)
             for r in bars.itertuples(index=False)
         ]
 
@@ -173,18 +204,19 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
             with conn.cursor() as cur:
                 cur.executemany(
                     """
-                    INSERT INTO prices_raw (symbol, date, open, high, low, close, volume)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (symbol, date) DO NOTHING
                     """,
                     rows,
                 )
+                inserted = cur.rowcount
             conn.commit()
         except Exception:
             conn.rollback()
             raise
 
-        return IngestResult(status="inserted", rows=len(rows))
+        return IngestResult(status="inserted", rows=inserted)
     finally:
         if owns_conn:
             conn.close()
