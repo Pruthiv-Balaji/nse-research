@@ -19,6 +19,10 @@ _FETCH_DELAY_SECONDS = 0.4
 # dates).
 _MAX_ATTEMPTS = 5
 _BACKOFF_SECONDS = 5.0
+# Second pass over dates that still failed: waits this long before each of these
+# attempts, to outlast a longer outage than the main pass can.
+_SECOND_PASS_ATTEMPTS = 3
+_SECOND_PASS_WAIT_SECONDS = 300.0
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +52,8 @@ def backfill(
     max_attempts: int = _MAX_ATTEMPTS,
     backoff: float = _BACKOFF_SECONDS,
     sleep=time.sleep,
+    second_pass_attempts: int = _SECOND_PASS_ATTEMPTS,
+    second_pass_wait: float = _SECOND_PASS_WAIT_SECONDS,
 ) -> tuple[Counter, list[date]]:
     """Walk [start, end] inserting each day's bhavcopy.
 
@@ -60,9 +66,27 @@ def backfill(
     A failing date is retried up to `max_attempts` times with exponential
     backoff, then skipped and reported in the returned failed-date list; one
     bad day never aborts the run. Re-running the same range retries them.
+
+    After the main pass, every failed date gets a second pass: up to
+    second_pass_attempts more attempts, each preceded by a second_pass_wait-second
+    sleep, so a longer outage can pass. Only dates that still fail go in the
+    returned list. A SeriesCollisionError is deterministic and is never retried.
     """
     counts = Counter()
     failed: list[date] = []
+    collided: set[date] = set()
+
+    def record(dt, result):
+        counts[result.status] += 1
+        if result.status == "inserted":
+            counts["rows"] += result.rows
+            if delay:
+                sleep(delay)
+        if verbose and result.status != "already_present":
+            log.info("%s %s %s", dt, result.status, result.rows or "")
+            done = counts["inserted"]
+            if result.status == "inserted" and done % 100 == 0:
+                log.info("progress: %d days inserted, %d rows, through %s", done, counts["rows"], dt)
     dt = start
     while dt <= end:
         if dt.weekday() >= 5:  # Sat/Sun
@@ -78,6 +102,8 @@ def backfill(
                 if attempt == max_attempts or isinstance(exc, SeriesCollisionError):
                     counts["error"] += 1
                     failed.append(dt)
+                    if isinstance(exc, SeriesCollisionError):
+                        collided.add(dt)
                     log.error("%s FAILED after %d attempt(s): %r", dt, attempt, exc)
                     break  # a collision is deterministic; retrying cannot help
                 else:
@@ -85,18 +111,23 @@ def backfill(
                     sleep(backoff * 2 ** (attempt - 1))
 
         if result is not None:
-            counts[result.status] += 1
-            if result.status == "inserted":
-                counts["rows"] += result.rows
-                if delay:
-                    sleep(delay)
-            if verbose and result.status != "already_present":
-                log.info("%s %s %s", dt, result.status, result.rows or "")
-                done = counts["inserted"]
-                if result.status == "inserted" and done % 100 == 0:
-                    log.info("progress: %d days inserted, %d rows, through %s", done, counts["rows"], dt)
+            record(dt, result)
 
         dt += timedelta(days=1)
+
+    for dt in [d for d in failed if d not in collided]:
+        for attempt in range(1, second_pass_attempts + 1):
+            sleep(second_pass_wait)
+            try:
+                result = ingest(dt)
+            except Exception as exc:
+                log.warning("%s second-pass attempt %d/%d failed: %r", dt, attempt, second_pass_attempts, exc)
+                continue
+            failed.remove(dt)
+            counts["error"] -= 1
+            log.info("%s recovered in second pass", dt)
+            record(dt, result)
+            break
 
     return counts, failed
 
