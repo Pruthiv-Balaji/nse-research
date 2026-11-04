@@ -96,6 +96,7 @@ shares_outstanding (
 - `prices_raw` is **append-only and never overwritten**. Adjustment is computed at read time from `corporate_actions`, not baked into stored prices.
 - Provide `get_adjusted(symbol, start, end)` returning a DataFrame with a cumulative adjustment factor applied.
 - `get_adjusted()` must never let a symbol with zero corporate-action coverage look identical to one verified to have zero actions. Every row it returns carries `corporate_actions_checked_at` / `corporate_actions_coverage_verified` from `symbols`, so callers (including Phase 2's harness) can distinguish "confirmed no splits/bonuses" from "we don't know."
+- **Price-basis rule.** `get_adjusted()` deliberately has no `as_of`: it back-adjusts with every action on record, including later ones, so an adjusted *level* is not a price anyone saw on that date, while *ratios* between adjusted bars are unaffected. Therefore: **adjusted prices and volume (`adj_*`) only for anything scale-invariant** (returns, moving averages, ATR, RSI, pivots, lines, volume ratios); **raw as-traded prices and volume for anything in rupees** (traded-value liquidity filter, position sizing, costs, price-level filters). Never compare an absolute adjusted price to a rupee amount, and never multiply an adjusted price by raw volume. Phase 2 must enforce this in the engine, and every indicator still reads only up to its `as_of` (`tests/test_price_basis.py`).
 - Ingest must be **idempotent** — re-running a date is a no-op.
 - Delisted symbols stay in the database with `is_active = false`. Deleting them creates survivorship bias and silently inflates every future backtest.
 - **`symbols.is_active` is a current-state flag only.** It says whether a symbol is trading *now* (on the current equity list, or with a bar within the last 5 sessions — sessions counted as distinct dates in `prices_raw`, not calendar days). It carries no history. **Backtests must build their universe from per-date bar existence in `prices_raw`, never from this flag** — otherwise a stock delisted in 2022 is indistinguishable from one that never existed, and survivorship bias returns. The flag is recomputed on every `ingest_symbols` run and depends on `prices_raw` being current, so run it after the nightly price ingest.
@@ -157,6 +158,7 @@ class Strategy(Protocol):
 
 ### Engine
 
+- Enforce the Phase 1 price-basis rule: strategies and indicators see adjusted series only; fills, position sizing, costs and the liquidity filter use raw as-traded prices and volume. A bar's adjusted level must never reach rupee arithmetic.
 - Event loop over trading days.
 - Orders submitted on bar `t` fill on bar `t+1` open. No same-bar fills.
 - Track positions, cash, equity curve, per-trade log.

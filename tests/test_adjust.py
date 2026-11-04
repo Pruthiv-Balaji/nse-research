@@ -78,6 +78,45 @@ def test_bonus_halves_pre_ex_date_prices(db_conn):
     assert after["adj_close"] == pytest.approx(100.0)
 
 
+def test_split_scales_volume_opposite_to_price(db_conn):
+    symbol = "TESTVOL"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 1, 5), 1000, 1000, 1000, 1000, 600),
+            (date(2024, 1, 15), 100, 100, 100, 100, 7000),
+        ],
+    )
+    _insert_action(db_conn, symbol, date(2024, 1, 10), "split", ratio_from=1, ratio_to=10)
+
+    df = get_adjusted(symbol, date(2024, 1, 1), date(2024, 1, 31), conn=db_conn)
+    # By hand: pre-split 600 shares / (1/10) = 6000 post-split-equivalent shares;
+    # the ex-date bar's 7000 is untouched, and raw volume stays as traded.
+    assert list(df["adj_volume"]) == [pytest.approx(6000.0), pytest.approx(7000.0)]
+    assert list(df["volume"]) == [600, 7000]
+    # Rupee value is the same either way: 1000 x 600 = 100 x 6000 = 600,000.
+    assert float(df.loc[0, "close"]) * df.loc[0, "volume"] == pytest.approx(600000.0)
+    assert df.loc[0, "adj_close"] * df.loc[0, "adj_volume"] == pytest.approx(600000.0)
+
+
+def test_dividend_changes_the_price_scale_but_not_volume(db_conn):
+    symbol = "TESTDIVVOL"
+    _insert_prices(
+        db_conn,
+        symbol,
+        [
+            (date(2024, 3, 1), 100, 100, 100, 100, 400),
+            (date(2024, 3, 4), 95, 95, 95, 95, 500),
+        ],
+    )
+    _insert_action(db_conn, symbol, date(2024, 3, 4), "dividend", dividend_amount=5)
+
+    df = get_adjusted(symbol, date(2024, 3, 1), date(2024, 3, 4), conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(95.0)  # (100 - 5) / 100 x 100
+    assert list(df["adj_volume"]) == [400.0, 500.0]
+
+
 def test_consolidation_scales_pre_ex_date_prices_up(db_conn):
     symbol = "TESTCONSOL"
     _insert_prices(
@@ -155,6 +194,7 @@ def test_no_actions_returns_factor_one(db_conn):
 
     assert row["adj_factor"] == pytest.approx(1.0)
     assert row["adj_close"] == pytest.approx(50.0)
+    assert row["adj_volume"] == pytest.approx(10.0)
 
 
 def test_empty_range_returns_empty_frame_with_expected_columns(db_conn):
@@ -166,6 +206,7 @@ def test_empty_range_returns_empty_frame_with_expected_columns(db_conn):
         "adj_high",
         "adj_low",
         "adj_close",
+        "adj_volume",
         "corporate_actions_checked_at",
         "corporate_actions_coverage_verified",
     ):

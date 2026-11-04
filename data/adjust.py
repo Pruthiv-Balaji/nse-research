@@ -27,11 +27,32 @@ def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_clos
     raise ValueError(f"unknown action_type: {action_type!r}")
 
 
+def _cumulative_factor(bar_dates, ex_dates, factors) -> np.ndarray:
+    """Per-bar product of the factors of every action with ex_date after the bar."""
+    # suffix[i] = product of factors[i:], the combined factor for a bar dated
+    # strictly before ex_dates[i] given no earlier action applies.
+    suffix = np.empty(len(factors))
+    running = 1.0
+    for i in range(len(factors) - 1, -1, -1):
+        running *= factors[i]
+        suffix[i] = running
+
+    k = np.searchsorted(np.array(ex_dates), bar_dates, side="right")
+    safe_k = np.clip(k, 0, len(suffix) - 1)
+    return np.where(k < len(suffix), suffix[safe_k], 1.0)
+
+
 def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
     """Bars for `symbol` in [start, end], back-adjusted using every corporate
     action on record for that symbol -- including ones dated after `end`,
     since a later split still back-adjusts earlier bars. prices_raw is never
     modified; the factor is recomputed on every call.
+
+    Because later actions rescale earlier bars, an adjusted LEVEL is not what
+    anyone saw on that date. Ratios between adjusted bars are. So adj_* columns
+    are only for scale-invariant work (returns, moving averages, ATR, RSI, pivots,
+    lines, volume ratios); anything in rupees uses the raw open/high/low/close and
+    volume columns. See the price-basis rule in CLAUDE.md.
 
     `conn` may be supplied to run inside an existing transaction (tests do
     this); otherwise a connection is opened and closed internally.
@@ -93,7 +114,7 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
 
     prices = pd.DataFrame(price_rows, columns=price_cols)
     if prices.empty:
-        for col in ("adj_factor", "adj_open", "adj_high", "adj_low", "adj_close"):
+        for col in ("adj_factor", "adj_open", "adj_high", "adj_low", "adj_close", "adj_volume"):
             prices[col] = pd.Series(dtype=float)
         prices["corporate_actions_checked_at"] = pd.Series(dtype=object)
         prices["corporate_actions_coverage_verified"] = pd.Series(dtype=bool)
@@ -101,6 +122,7 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
 
     if not action_rows:
         prices["adj_factor"] = 1.0
+        share_factor = 1.0
     else:
         close_by_date = {d: float(c) for d, c in all_closes}
         dates_sorted = sorted(close_by_date)
@@ -111,27 +133,16 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
 
         ex_dates = []
         factors = []
+        share_factors = []
         for ex_date, action_type, ratio_from, ratio_to, dividend_amount in action_rows:
+            factor = _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_close(ex_date))
             ex_dates.append(ex_date)
-            factors.append(
-                _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_close(ex_date))
-            )
-
-        ex_dates = np.array(ex_dates)
-        factors = np.array(factors, dtype=float)
-
-        # suffix[i] = product of factors[i:], i.e. the combined factor for a
-        # bar dated strictly before ex_dates[i] given no earlier action applies.
-        suffix = np.empty(len(factors))
-        running = 1.0
-        for i in range(len(factors) - 1, -1, -1):
-            running *= factors[i]
-            suffix[i] = running
+            factors.append(factor)
+            share_factors.append(factor if action_type in _SHARE_COUNT_ACTIONS else 1.0)
 
         bar_dates = prices["date"].to_numpy()
-        k = np.searchsorted(ex_dates, bar_dates, side="right")
-        safe_k = np.clip(k, 0, len(suffix) - 1)
-        prices["adj_factor"] = np.where(k < len(suffix), suffix[safe_k], 1.0)
+        prices["adj_factor"] = _cumulative_factor(bar_dates, ex_dates, factors)
+        share_factor = _cumulative_factor(bar_dates, ex_dates, share_factors)
 
     for raw_col, adj_col in (
         ("open", "adj_open"),
@@ -140,6 +151,9 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
         ("close", "adj_close"),
     ):
         prices[adj_col] = prices[raw_col].astype(float) * prices["adj_factor"]
+    # Volume moves opposite to price, and only with the share count: a cash
+    # dividend changes the price scale but not how many shares traded.
+    prices["adj_volume"] = prices["volume"].astype(float) / share_factor
 
     prices["corporate_actions_checked_at"] = corporate_actions_checked_at
     prices["corporate_actions_coverage_verified"] = corporate_actions_coverage_verified
