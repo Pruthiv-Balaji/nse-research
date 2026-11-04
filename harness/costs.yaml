@@ -1,0 +1,35 @@
+# NSE equity delivery charges for a Zerodha account. All rates checked 2026-11-04.
+# These are current rates and are applied to every year of a backtest; actual rates
+# were different in the past. Written as strings so the arithmetic stays exact.
+
+# Zerodha, https://zerodha.com/charges/ : "Zero Brokerage" on equity delivery.
+brokerage_rate: "0"
+
+# 0.1% on buy and sell. NSE circular NSE/FATAX/73524, 2026-03-31 (Finance Act 2026, delivery unchanged):
+# https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf . Also https://zerodha.com/charges/
+stt_rate: "0.001"
+
+# Rs 306.99 transaction charge + Rs 0.01 IPFT = Rs 307 per crore each side, from 2026-03-01.
+# NSE circular NSE/FA/73061, 2026-02-27: https://nsearchives.nseindia.com/content/circulars/FA73061.pdf
+exchange_rate: "0.0000307"
+
+# Rs 10 per crore. https://zerodha.com/charges/ . SEBI board memo showing the same fee:
+# https://www.sebi.gov.in/sebi_data/meetingfiles/jul-2020/1594293677017_1.pdf (no current SEBI text found).
+sebi_rate: "0.000001"
+
+# 0.015% on the buy side. https://zerodha.com/charges/ and
+# https://zerodha.com/marketintel/bulletin/259741/uniform-stamp-duty-applicable-from-july-1-2020
+# (no government notification found).
+stamp_rate_buy: "0.00015"
+
+# 18% on (brokerage + SEBI charges + transaction charges). https://zerodha.com/charges/
+# (no CBIC notification found).
+gst_rate: "0.18"
+
+# Rs 15.34 per scrip per day on a sale, GST included (Rs 3.50 CDSL + Rs 9.50 Zerodha + Rs 2.34 GST).
+# https://zerodha.com/charges/
+dp_charge_per_sale: "15.34"
+
+# Fill worse than the open by 0.1% per side. Project assumption for this large-cap universe,
+# set by the user 2026-11-04, not a published rate.
+slippage_per_side: "0.001"

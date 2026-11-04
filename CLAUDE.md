@@ -223,6 +223,17 @@ Fills are worse than the bar's open by 0.1% per side, for this large-cap univers
 - Final holdout: 2025-11-01 to the latest date stays untouched until Phase 5's final run. No backtest may read it before then, enforced in code.
 - Required tests: a strategy reading tomorrow's bar raises; a hand-computed round trip matches the cost model to the paisa; buy-and-hold of one symbol over a known period matches a hand-computed return; no fill on a no-bar day.
 
+### Engine decisions (fixed before any strategy runs, 2026-11-04)
+- **Sessions:** Muhurat and DR-drill sessions are dropped from the calendar and from bars at load. Budget, outage and full DR sessions stay.
+- **Corporate actions while held:** quantity scales by the change in `adj_factor`, so a position keeps its value across an ex-date. For demergers and rights this is a stand-in for the value the holder receives, and can leave fractional shares.
+- **No-bar days:** a buy with no bar on its fill session is dropped; a sell waits for the symbol's next bar. An open position is valued at its last close.
+- **End of a run:** open positions are sold at the last close, less slippage and costs, and marked `forced_exit`.
+- **Gross vs net:** gross equity is net equity plus all charges and slippage, on the same trades.
+- **Sizing:** whole shares, targeting equity / max positions at the previous close, cut until the cash covers the charges.
+- **Charges:** rounded to the paisa per component per fill. Current rates apply to every year, though past rates differed.
+- **Returns exclude ordinary dividends,** so results compare with a price index, not a total-return one.
+- **Benchmark check (done-condition):** buy-and-hold of the current-constituent universe cannot reproduce a point-in-time index, because it holds only today's survivors. Measured 2016-01-01 to 2025-10-31: net CAGR 19.08% against 12.69% for the Nifty 50. The user decides at STOP 2 whether this is acceptable.
+
 ### Cost model
 
 Put all rates in `harness/costs.yaml` with a comment recording the date they were checked — these change with regulation and must not be hardcoded in logic.

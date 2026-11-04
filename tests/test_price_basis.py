@@ -7,9 +7,13 @@ import pytest
 
 from data.adjust import get_adjusted
 from harness.indicators import n_session_return, rsi
-from harness.universe import liquidity_eligible
+from harness.universe import liquidity_mask
 
 _START = date(2099, 1, 1)
+
+
+def liquidity_eligible(bars, sessions, as_of):
+    return bool(liquidity_mask(bars, sessions).loc[as_of])
 
 
 def _dates(n):
