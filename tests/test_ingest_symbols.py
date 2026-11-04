@@ -8,7 +8,6 @@ from datetime import date
 
 import pytest
 
-from data.db import get_connection
 from data.ingest_symbols import (
     _fetch_csv,
     _parse_equity_list,
@@ -42,16 +41,6 @@ _INDEX_CSV = {
 
 def _fetch_index(slug):
     return _INDEX_CSV.get(slug, "Company Name,Industry,Symbol,Series,ISIN Code\n")
-
-
-@pytest.fixture
-def db_conn():
-    conn = get_connection()
-    try:
-        yield conn
-    finally:
-        conn.rollback()
-        conn.close()
 
 
 def _run(conn, classified_at=date(2026, 8, 1)):
@@ -113,6 +102,7 @@ def test_corporate_action_coverage_is_never_marked_verified(db_conn):
 def test_symbol_with_history_but_absent_from_equity_list_is_marked_delisted(db_conn):
     # Dropping delisted names is the survivorship-bias trap; they must persist
     # with is_active = false and keep their price history.
+    _make_sessions(db_conn)  # later sessions, so the 2019 bar is not recent
     with db_conn.cursor() as cur:
         cur.execute(
             "INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)"
@@ -128,8 +118,8 @@ def test_symbol_with_history_but_absent_from_equity_list_is_marked_delisted(db_c
         assert cur.fetchone()[0] == 1
 
 
-# Ten synthetic sessions far in the future, so they are always the latest
-# sessions in prices_raw regardless of real data. The gaps are deliberately
+# Ten synthetic sessions, the only ones in the test database apart from the
+# older bars individual tests add. The gaps are deliberately
 # irregular: the activity window counts distinct session dates, not calendar
 # days, and the 5-sessions-old date below is 19 calendar days before the last.
 _SESSIONS = [

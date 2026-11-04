@@ -152,7 +152,9 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
 
     `rows` in the result is the number of rows actually inserted, not the
     number in the file. Raises SeriesCollisionError, writing nothing, if a
-    symbol appears more than once in the file.
+    symbol appears more than once in the file. Commits only a connection it
+    opened itself; closing it on an error discards the uncommitted day. An
+    injected connection's transaction belongs to the caller.
 
     Returns "non_trading_day" (not an error) when NSE has no bhavcopy for
     `dt` -- the trading calendar is derived from bhavcopy availability itself,
@@ -200,21 +202,18 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
             for r in bars.itertuples(index=False)
         ]
 
-        try:
-            with conn.cursor() as cur:
-                cur.executemany(
-                    """
-                    INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (symbol, date) DO NOTHING
-                    """,
-                    rows,
-                )
-                inserted = cur.rowcount
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (symbol, date) DO NOTHING
+                """,
+                rows,
+            )
+            inserted = cur.rowcount
+        if owns_conn:
             conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
 
         return IngestResult(status="inserted", rows=inserted)
     finally:

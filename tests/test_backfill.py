@@ -1,6 +1,6 @@
 from datetime import date
 
-from data.backfill import backfill
+from data.backfill import backfill, record_weekend_session
 from data.ingest_prices import IngestResult, SeriesCollisionError
 
 
@@ -133,20 +133,14 @@ def test_weekend_session_is_reported_to_the_callback_and_weekdays_are_not():
     assert found == [date(2024, 8, 17), date(2024, 8, 18)]
 
 
-def test_record_weekend_session_is_idempotent_and_keeps_an_existing_label():
-    from data.backfill import record_weekend_session
-    from data.db import get_connection
-
+def test_record_weekend_session_is_idempotent_and_keeps_an_existing_label(db_conn):
     dt = date(2099, 1, 3)
-    conn = get_connection()
-    try:
-        record_weekend_session(dt, conn=conn)
-        with conn.cursor() as cur:
-            cur.execute("UPDATE special_sessions SET reason = 'budget', reason_verified = true WHERE date = %s", (dt,))
-        record_weekend_session(dt, conn=conn)
-        with conn.cursor() as cur:
-            cur.execute("SELECT reason, reason_verified FROM special_sessions WHERE date = %s", (dt,))
-            assert cur.fetchall() == [("budget", True)]
-    finally:
-        conn.rollback()
-        conn.close()
+    record_weekend_session(dt, conn=db_conn)
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT reason, reason_verified FROM special_sessions WHERE date = %s", (dt,))
+        assert cur.fetchall() == [("unlabelled", False)]
+        cur.execute("UPDATE special_sessions SET reason = 'budget', reason_verified = true WHERE date = %s", (dt,))
+    record_weekend_session(dt, conn=db_conn)
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT reason, reason_verified FROM special_sessions WHERE date = %s", (dt,))
+        assert cur.fetchall() == [("budget", True)]

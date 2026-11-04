@@ -12,17 +12,6 @@ from datetime import date
 import pytest
 
 from data.adjust import get_adjusted
-from data.db import get_connection
-
-
-@pytest.fixture
-def db_conn():
-    conn = get_connection()
-    try:
-        yield conn
-    finally:
-        conn.rollback()  # never persist test fixture rows
-        conn.close()
 
 
 def _insert_prices(conn, symbol, rows, series="EQ"):

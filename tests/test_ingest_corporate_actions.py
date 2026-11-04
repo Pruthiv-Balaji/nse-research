@@ -1,8 +1,6 @@
 """Tests for data/ingest_corporate_actions.py and its use by get_adjusted().
 
-All writes happen inside rolled-back transactions. Synthetic bars use 2099 dates;
-the three real-event tests read real bars and insert only the one action under
-test (after clearing that symbol's actions inside the transaction).
+All writes happen inside rolled-back transactions in the test database.
 """
 
 import csv
@@ -12,7 +10,6 @@ from decimal import Decimal
 import pytest
 
 from data.adjust import get_adjusted
-from data.db import get_connection
 from data.ingest_corporate_actions import ingest, read_candidates, review
 
 _HEADER = [
@@ -21,16 +18,6 @@ _HEADER = [
 ]
 _PRIOR, _EX = date(2099, 3, 1), date(2099, 3, 2)
 _TODAY = date(2099, 6, 1)
-
-
-@pytest.fixture
-def db_conn():
-    conn = get_connection()
-    try:
-        yield conn
-    finally:
-        conn.rollback()
-        conn.close()
 
 
 def _symbol(conn, symbol, prior_close=100, ex_close=50):
@@ -177,36 +164,38 @@ def test_split_plus_bonus_is_adjusted_with_the_single_combined_factor(db_conn, t
     assert df.loc[0, "adj_close"] == pytest.approx(100.0)
 
 
-# --- the three events named for the done-condition, on real stored bars -------------
-# Expected adjusted closes are worked out by hand from the stored raw close of the
-# last session before the ex-date, times the announced factor:
+# --- the three events named for the done-condition ----------------------------------
+# The closes are copied from nse_research.prices_raw as literal test bars. Expected
+# adjusted closes for the session before each ex-date, worked out by hand:
 #   RELIANCE 2024-10-25: 2655.70 x 1/2 = 1327.85
 #   HDFCBANK 2025-08-25: 1964.10 x 1/2 =  982.05
-#   IRCTC    2021-10-27: 4130.15 x 1/5 =  826.03  (the ex-date close, 913.50, is 10.6% above the
-#                                                   5-for-1 level because the stock rallied that day)
+#   IRCTC    2021-10-27: 4130.15 x 1/5 =  826.03
 
 @pytest.mark.parametrize(
-    "symbol, ex_date, action, ratio_from, ratio_to, day_before, raw_close, expected_adj_close, ex_close",
+    "symbol, action, ratio_to, day_before, close_before, expected_adj_close, ex_date, ex_close",
     [
-        ("RELIANCE", date(2024, 10, 28), "bonus", 1, 2, date(2024, 10, 25), "2655.70", 1327.85, 1334.35),
-        ("HDFCBANK", date(2025, 8, 26), "bonus", 1, 2, date(2025, 8, 25), "1964.10", 982.05, 973.40),
-        ("IRCTC", date(2021, 10, 28), "split", 1, 5, date(2021, 10, 27), "4130.15", 826.03, 913.50),
+        ("RELIANCE", "bonus", 2, date(2024, 10, 25), 2655.70, 1327.85, date(2024, 10, 28), 1334.35),
+        ("HDFCBANK", "bonus", 2, date(2025, 8, 25), 1964.10, 982.05, date(2025, 8, 26), 973.40),
+        ("IRCTC", "split", 5, date(2021, 10, 27), 4130.15, 826.03, date(2021, 10, 28), 913.50),
     ],
 )
 def test_get_adjusted_across_a_real_action(
-    db_conn, symbol, ex_date, action, ratio_from, ratio_to, day_before, raw_close, expected_adj_close, ex_close
+    db_conn, symbol, action, ratio_to, day_before, close_before, expected_adj_close, ex_date, ex_close
 ):
     with db_conn.cursor() as cur:
-        cur.execute("DELETE FROM corporate_actions WHERE symbol = %s", (symbol,))  # rolled back
+        for d, c in ((day_before, close_before), (ex_date, ex_close)):
+            cur.execute(
+                """INSERT INTO prices_raw (symbol, date, open, high, low, close, volume, series)
+                   VALUES (%s, %s, %s, %s, %s, %s, 1000, 'EQ')""",
+                (symbol, d, c, c, c, c),
+            )
         cur.execute(
-            "INSERT INTO corporate_actions (symbol, ex_date, action_type, ratio_from, ratio_to) VALUES (%s, %s, %s, %s, %s)",
-            (symbol, ex_date, action, ratio_from, ratio_to),
+            "INSERT INTO corporate_actions (symbol, ex_date, action_type, ratio_from, ratio_to) VALUES (%s, %s, %s, 1, %s)",
+            (symbol, ex_date, action, ratio_to),
         )
-    df = get_adjusted(symbol, date(2015, 1, 1), date(2026, 11, 2), conn=db_conn).set_index("date")
+    df = get_adjusted(symbol, day_before, ex_date, conn=db_conn).set_index("date")
 
-    assert df.loc[day_before, "close"] == Decimal(raw_close)
-    assert df.loc[day_before, "adj_close"] == pytest.approx(expected_adj_close, abs=0.005)
-    assert df.loc[ex_date, "adj_close"] == pytest.approx(ex_close, abs=1e-9)  # ex-date bar untouched
+    assert df.loc[day_before, "adj_close"] == pytest.approx(expected_adj_close, abs=0.001)
+    assert df.loc[day_before, "adj_factor"] == pytest.approx(1 / ratio_to, abs=1e-12)
+    assert df.loc[ex_date, "adj_close"] == pytest.approx(ex_close, abs=0.001)  # ex-date bar untouched
     assert df.loc[ex_date, "adj_factor"] == 1.0
-    assert (df[df.index < ex_date]["adj_factor"] - ratio_from / ratio_to).abs().max() < 1e-12
-    assert (df[df.index >= ex_date]["adj_factor"] == 1.0).all()

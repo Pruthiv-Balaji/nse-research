@@ -1,28 +1,13 @@
-"""Tests for data/discontinuities.py -- read-only, run inside rolled-back transactions.
-
-Fixture rows use 2099 dates so they sit after every real bar and cannot change
-any real symbol's history.
-"""
+"""Tests for data/discontinuities.py -- read-only, run inside rolled-back transactions."""
 
 from datetime import date
 
 import pytest
 
-from data.db import get_connection
 from data.discontinuities import find_discontinuities, flagged_symbols, nearest_clean_fraction
 
 _SYM = "ZTESTDISC"
 _ASOF = date(2099, 12, 31)
-
-
-@pytest.fixture
-def db_conn():
-    conn = get_connection()
-    try:
-        yield conn
-    finally:
-        conn.rollback()
-        conn.close()
 
 
 def _bars(conn, rows, symbol=_SYM, series="EQ"):

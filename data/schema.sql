@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS prices_raw (
 ALTER TABLE prices_raw ADD COLUMN IF NOT EXISTS series TEXT NOT NULL DEFAULT 'EQ';
 ALTER TABLE prices_raw ALTER COLUMN series DROP DEFAULT;
 
+-- Append-only: the application role may read and insert, never rewrite. The role
+-- owns the table so it could grant these back; this stops accidents, not intent.
+REVOKE UPDATE, DELETE, TRUNCATE ON prices_raw FROM nse_app;
+
 CREATE TABLE IF NOT EXISTS corporate_actions (
   symbol TEXT,
   ex_date DATE,

@@ -1,27 +1,19 @@
 ﻿"""Tests for data/ingest_prices.py.
 
 Parsing/idempotency/non-trading-day logic is tested with an injected `fetch`
-stub (no network). ingest_bhavcopy_for_date commits internally on success (see
-its docstring for why -- each date must be a durable, independent unit of work
-for a multi-day backfill), so unlike tests/test_adjust.py this can't rely on
-rollback-only cleanup for the "inserted" path; those tests delete their own
-rows afterward.
+stub (no network). ingest_bhavcopy_for_date commits only when it opens its own
+connection, so passing db_conn keeps every write inside a rolled-back transaction.
 """
 
 from datetime import date
 
 import pytest
 
-from data.db import get_connection
 from data.ingest_prices import SeriesCollisionError, ingest_bhavcopy_for_date
 
-# Fixture dates are SUNDAYS, deliberately: NSE almost never trades them (the
-# few special weekend sessions are known and none falls on these dates), and a
-# live request for one gets a date-mismatched file and bails. So these dates
-# hold no real rows, and these tests cannot collide with ingested data.
-# Each is also on the correct side of the 2024-07-08 format cutover.
-_OLD_ERA_DATE = date(2020, 1, 5)  # Sunday, before the cutover
-_NEW_ERA_DATE = date(2024, 8, 4)  # Sunday, after the cutover
+# Each fixture date is on the correct side of the 2024-07-08 format cutover.
+_OLD_ERA_DATE = date(2020, 1, 5)  # before the cutover
+_NEW_ERA_DATE = date(2024, 8, 4)  # after the cutover
 
 _OLD_FORMAT_TEXT = (
     "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n"
@@ -40,79 +32,41 @@ _NEW_FORMAT_TEXT = (
 )
 
 
-@pytest.fixture
-def db_conn():
-    conn = get_connection()
-    try:
-        yield conn
-    finally:
-        conn.rollback()
-        conn.close()
-
-
-def _committed_cleanup(symbols, dt):
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "DELETE FROM prices_raw WHERE date = %s AND symbol = ANY(%s)",
-                (dt, list(symbols)),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-_ALL_TEST_SYMBOLS = [
-    "ZTESTOLD", "ZTESTOLDBZ", "ZTESTGS", "ZTESTNEW", "ZTESTBE", "ZTESTSM", "ZTESTBLANK", "ZTESTDUP",
-]
-
-
 def test_old_format_keeps_eq_be_bz_and_records_series(db_conn):
-    result = ingest_bhavcopy_for_date(
-        _OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: _OLD_FORMAT_TEXT
-    )
-    try:
-        assert result.status == "inserted"
-        assert result.rows == 2  # EQ + BZ kept; ZTESTGS (series GS) filtered out
+    result = ingest_bhavcopy_for_date(_OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: _OLD_FORMAT_TEXT)
+    assert result.status == "inserted"
+    assert result.rows == 2  # EQ + BZ kept; ZTESTGS (series GS) filtered out
 
-        with db_conn.cursor() as cur:
-            cur.execute(
-                "SELECT symbol, open, high, low, close, volume, series FROM prices_raw"
-                " WHERE date = %s ORDER BY symbol",
-                (_OLD_ERA_DATE,),
-            )
-            rows = cur.fetchall()
-        assert rows == [
-            ("ZTESTOLD", 100.0, 105.0, 95.0, 102.5, 1000, "EQ"),
-            ("ZTESTOLDBZ", 10.0, 10.5, 9.5, 10.0, 5, "BZ"),
-        ]
-    finally:
-        _committed_cleanup(_ALL_TEST_SYMBOLS, _OLD_ERA_DATE)
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "SELECT symbol, open, high, low, close, volume, series FROM prices_raw"
+            " WHERE date = %s ORDER BY symbol",
+            (_OLD_ERA_DATE,),
+        )
+        rows = cur.fetchall()
+    assert rows == [
+        ("ZTESTOLD", 100.0, 105.0, 95.0, 102.5, 1000, "EQ"),
+        ("ZTESTOLDBZ", 10.0, 10.5, 9.5, 10.0, 5, "BZ"),
+    ]
 
 
 def test_new_format_keeps_eq_be_bz_drops_sm_and_blank_series(db_conn):
-    result = ingest_bhavcopy_for_date(
-        _NEW_ERA_DATE, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT
-    )
-    try:
-        assert result.status == "inserted"
-        assert result.rows == 2  # EQ + BE kept; SM and the blank-series row dropped
+    result = ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT)
+    assert result.status == "inserted"
+    assert result.rows == 2  # EQ + BE kept; SM and the blank-series row dropped
 
-        with db_conn.cursor() as cur:
-            cur.execute(
-                "SELECT symbol, open, high, low, close, volume, series FROM prices_raw"
-                " WHERE date = %s ORDER BY symbol",
-                (_NEW_ERA_DATE,),
-            )
-            rows = [(s, float(o), float(h), float(l), float(c), v, ser) for s, o, h, l, c, v, ser in cur.fetchall()]
-        # CLOSE_PRICE (204.50) is the field we adjust on, not LAST_PRICE (204.00)
-        assert rows == [
-            ("ZTESTBE", 51.0, 52.0, 49.0, 50.5, 300, "BE"),
-            ("ZTESTNEW", 201.0, 206.0, 199.0, 204.5, 2000, "EQ"),
-        ]
-    finally:
-        _committed_cleanup(_ALL_TEST_SYMBOLS, _NEW_ERA_DATE)
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "SELECT symbol, open, high, low, close, volume, series FROM prices_raw"
+            " WHERE date = %s ORDER BY symbol",
+            (_NEW_ERA_DATE,),
+        )
+        rows = [(s, float(o), float(h), float(l), float(c), v, ser) for s, o, h, l, c, v, ser in cur.fetchall()]
+    # CLOSE_PRICE (204.50) is the field we adjust on, not LAST_PRICE (204.00)
+    assert rows == [
+        ("ZTESTBE", 51.0, 52.0, 49.0, 50.5, 300, "BE"),
+        ("ZTESTNEW", 201.0, 206.0, 199.0, 204.5, 2000, "EQ"),
+    ]
 
 
 def test_symbol_in_two_series_on_one_date_rejects_the_date(db_conn):
@@ -146,34 +100,28 @@ def test_eq_only_date_is_refetched_and_gains_be_without_touching_eq(db_conn):
         calls.append(dt)
         return _NEW_FORMAT_TEXT
 
-    try:
-        result = ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=fetch)
-        assert calls == [_NEW_ERA_DATE]
-        assert result.status == "inserted"
-        assert result.rows == 1  # only ZTESTBE is new; the EQ row already existed
+    result = ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=fetch)
+    assert calls == [_NEW_ERA_DATE]
+    assert result.status == "inserted"
+    assert result.rows == 1  # only ZTESTBE is new; the EQ row already existed
 
-        with db_conn.cursor() as cur:
-            cur.execute(
-                "SELECT symbol, close, series FROM prices_raw WHERE date = %s ORDER BY symbol",
-                (_NEW_ERA_DATE,),
-            )
-            rows = [(s, float(c), ser) for s, c, ser in cur.fetchall()]
-        assert rows == [("ZTESTBE", 50.5, "BE"), ("ZTESTNEW", 999.0, "EQ")]
-    finally:
-        _committed_cleanup(_ALL_TEST_SYMBOLS, _NEW_ERA_DATE)
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "SELECT symbol, close, series FROM prices_raw WHERE date = %s ORDER BY symbol",
+            (_NEW_ERA_DATE,),
+        )
+        rows = [(s, float(c), ser) for s, c, ser in cur.fetchall()]
+    assert rows == [("ZTESTBE", 50.5, "BE"), ("ZTESTNEW", 999.0, "EQ")]
 
 
 def test_rerun_after_series_ingest_fetches_nothing(db_conn):
-    try:
-        ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT)
+    ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT)
 
-        def fetch_raises(dt):
-            raise AssertionError("fetch must not be called for a fully ingested date")
+    def fetch_raises(dt):
+        raise AssertionError("fetch must not be called for a fully ingested date")
 
-        again = ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=fetch_raises)
-        assert again.status == "already_present"
-    finally:
-        _committed_cleanup(_ALL_TEST_SYMBOLS, _NEW_ERA_DATE)
+    again = ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=fetch_raises)
+    assert again.status == "already_present"
 
 
 def test_non_trading_day_returns_status_without_error(db_conn):
@@ -190,9 +138,7 @@ def test_holiday_serving_prior_days_file_is_rejected(db_conn):
     # whose DATE1 reads 14-Aug-2024). Trusting the 200 fabricated a phantom
     # trading day duplicating the prior session. The file's internal date wins.
     holiday = date(2024, 8, 11)  # Sunday; fixture file claims 04-Aug-2024
-    result = ingest_bhavcopy_for_date(
-        holiday, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT
-    )
+    result = ingest_bhavcopy_for_date(holiday, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT)
     assert result.status == "non_trading_day"
     assert result.rows == 0
 
@@ -215,17 +161,24 @@ def test_two_digit_year_in_file_date_is_accepted(db_conn):
     # accepting only four-digit years drops that trading day entirely.
     text = _OLD_FORMAT_TEXT.replace("05-JAN-2020", "05-Jan-20")
     result = ingest_bhavcopy_for_date(_OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: text)
-    try:
-        assert result.status == "inserted"
-        assert result.rows == 2
-    finally:
-        _committed_cleanup(_ALL_TEST_SYMBOLS, _OLD_ERA_DATE)
+    assert result.status == "inserted"
+    assert result.rows == 2
 
 
 def test_unparseable_file_date_raises(db_conn):
     text = _OLD_FORMAT_TEXT.replace("05-JAN-2020", "not-a-date")
     with pytest.raises(ValueError, match="unrecognised bhavcopy date"):
         ingest_bhavcopy_for_date(_OLD_ERA_DATE, conn=db_conn, fetch=lambda dt: text)
+
+
+def test_injected_connection_is_never_committed(db_conn):
+    # The caller owns an injected connection's transaction: rolling it back
+    # must remove what ingest wrote.
+    ingest_bhavcopy_for_date(_NEW_ERA_DATE, conn=db_conn, fetch=lambda dt: _NEW_FORMAT_TEXT)
+    db_conn.rollback()
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM prices_raw WHERE date = %s", (_NEW_ERA_DATE,))
+        assert cur.fetchone()[0] == 0
 
 
 def test_already_present_skips_fetch_entirely(db_conn):
