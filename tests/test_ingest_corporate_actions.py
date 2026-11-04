@@ -221,10 +221,35 @@ def test_mark_reviewed_sets_the_date_once_and_refuses_known_gaps_and_unknown_sym
     mark_reviewed(["ZTESTA"], db_conn, date(2099, 7, 1))
     assert _checked(db_conn, "ZTESTA") == _TODAY
 
-    _symbol(db_conn, "HINDUNILVR")
-    with pytest.raises(ValueError, match="known gaps cannot be marked reviewed: \\['HINDUNILVR'\\]"):
-        mark_reviewed(["HINDUNILVR"], db_conn, _TODAY)
-    assert _checked(db_conn, "HINDUNILVR") is None
+    _symbol(db_conn, "BHARTIARTL")
+    with pytest.raises(ValueError, match="known gaps cannot be marked reviewed: \\['BHARTIARTL'\\]"):
+        mark_reviewed(["BHARTIARTL"], db_conn, _TODAY)
+    assert _checked(db_conn, "BHARTIARTL") is None
+
+
+@pytest.mark.parametrize(
+    "symbol, published_open, prior_close, ex_close, expected_factor",
+    [
+        # By hand: 2580 / 2841.85 = 0.907859; 455.60 / 481.60 = 0.946013; 2422 / 2462.20 = 0.983673.
+        # Applying the factor to the prior close gives back the published price exactly.
+        ("RELIANCE", "2580", "2841.85", "2619.85", 0.907859),
+        ("ITC", "455.60", "481.60", "442.65", 0.946013),
+        ("HINDUNILVR", "2422", "2462.20", "2338.60", 0.983673),
+    ],
+)
+def test_demerger_factor_is_the_published_pre_open_price_over_the_prior_close(
+    db_conn, tmp_path, symbol, published_open, prior_close, ex_close, expected_factor
+):
+    _symbol(db_conn, symbol, prior_close=prior_close, ex_close=ex_close)
+    rows = read_candidates(_csv(tmp_path, [
+        _row(symbol, action="demerger", ratio_from=published_open, ratio_to=prior_close)
+    ]))
+    result = ingest(rows, db_conn, _TODAY)
+    assert result["items"][0]["announced"] == pytest.approx(expected_factor, abs=1e-6)
+    assert result["covered"] == [symbol]
+    df = get_adjusted(symbol, _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(float(published_open), abs=1e-9)
+    assert list(df["adj_volume"]) == [1000.0, 1000.0]
 
     with pytest.raises(ValueError, match="1 symbols to mark reviewed but 0 found"):
         mark_reviewed(["ZTESTNOSUCH"], db_conn, _TODAY)

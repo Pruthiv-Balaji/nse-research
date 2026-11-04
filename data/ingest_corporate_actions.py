@@ -11,8 +11,9 @@ from data.db import get_connection
 # ratio_from/ratio_to is the PRICE adjustment factor, as entered by hand from the
 # company's exchange announcement: 1,2 multiplies pre-ex-date prices by 1/2;
 # 2,3 by 2/3. "split+bonus" is one combined event on one ex-date carrying the
-# single combined factor. The observed price ratio is only a cross-check and the
-# candidate file's nearest_clean_fraction column is ignored entirely.
+# single combined factor. A demerger's ratio is the published special pre-open
+# price over the prior close. The observed price ratio is only a cross-check and
+# the candidate file's nearest_clean_fraction column is ignored entirely.
 FLAG_TOLERANCE = 0.10
 
 # Symbols that must never be marked as covered even if every candidate row is
@@ -24,7 +25,6 @@ _KNOWN_GAPS = {
     "TATACONSUM": "symbol rename; history split across symbols",
     "ETERNAL": "symbol rename; history split across symbols",
     "TMPV": "demerger; history split across symbols",
-    "HINDUNILVR": "Kwality Wall's demerger, ex-date 2025-12-05, has no recorded factor",
 }
 
 
