@@ -158,7 +158,7 @@ def test_rerun_is_a_noop_and_a_changed_factor_is_refused(db_conn, tmp_path):
 def test_unsupported_or_incomplete_confirmed_rows_raise(db_conn, tmp_path):
     _symbol(db_conn, "ZTESTA")
     with pytest.raises(ValueError, match="unsupported action_type"):
-        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="rights")])), db_conn, _TODAY)
+        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="merger")])), db_conn, _TODAY)
     with pytest.raises(ValueError, match="numeric ratio_to"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="")])), db_conn, _TODAY)
     with pytest.raises(ValueError, match="positive ratio_to"):
@@ -225,6 +225,32 @@ def test_mark_reviewed_sets_the_date_once_and_refuses_known_gaps_and_unknown_sym
     with pytest.raises(ValueError, match="known gaps cannot be marked reviewed: \\['BHARTIARTL'\\]"):
         mark_reviewed(["BHARTIARTL"], db_conn, _TODAY)
     assert _checked(db_conn, "BHARTIARTL") is None
+
+
+@pytest.mark.parametrize(
+    "symbol, ratio_from, ratio_to, prior_close, ex_close, expected_factor, expected_adj_close",
+    [
+        # TERP / prior close, entered as (N x P + R x I) / ((N + R) x P), by hand:
+        # RELIANCE 1 for 15 at 1257: (15 x 1479.25 + 1257) / (16 x 1479.25) = 23445.75 / 23668 = 0.990610
+        ("RELIANCE", "23445.75", "23668.00", "1479.25", "1496.45", 0.990610, 1465.359),
+        # GRASIM 6 for 179 at 1812: (179 x 2064.05 + 6 x 1812) / (185 x 2064.05) = 380336.95 / 381849.25 = 0.996040
+        ("GRASIM", "380336.95", "381849.25", "2064.05", "2068.55", 0.996040, 2055.876),
+        # TATASTEEL 4 for 25 at 510 plus 2 for 25 at 615:
+        # (25 x 775.85 + 2040 + 1230) / (31 x 775.85) = 22666.25 / 24051.35 = 0.942411
+        ("TATASTEEL", "22666.25", "24051.35", "775.85", "705.05", 0.942411, 731.169),
+    ],
+)
+def test_rights_factor_is_terp_over_prior_close_and_leaves_volume_alone(
+    db_conn, tmp_path, symbol, ratio_from, ratio_to, prior_close, ex_close, expected_factor, expected_adj_close
+):
+    _symbol(db_conn, symbol, prior_close=prior_close, ex_close=ex_close)
+    rows = read_candidates(_csv(tmp_path, [_row(symbol, action="rights", ratio_from=ratio_from, ratio_to=ratio_to)]))
+    result = ingest(rows, db_conn, _TODAY)
+    assert result["items"][0]["announced"] == pytest.approx(expected_factor, abs=1e-6)
+    assert result["covered"] == [symbol]
+    df = get_adjusted(symbol, _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(expected_adj_close, abs=0.001)
+    assert list(df["adj_volume"]) == [1000.0, 1000.0]
 
 
 @pytest.mark.parametrize(

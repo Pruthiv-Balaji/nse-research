@@ -7,6 +7,8 @@ from data.db import get_connection
 
 # "split+bonus" is one event on one ex-date carrying a single combined factor.
 SHARE_COUNT_ACTIONS = {"split", "bonus", "split+bonus", "consolidation"}
+# Actions priced by ratio_from / ratio_to. Demergers and rights change the price scale only.
+RATIO_ACTIONS = SHARE_COUNT_ACTIONS | {"demerger", "rights"}
 
 
 def last_close_before(conn, symbol: str, dt):
@@ -28,11 +30,11 @@ def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_clos
     For split/bonus/split+bonus/consolidation, ratio_from/ratio_to IS the price
     factor: 1,2 halves earlier prices (a 1:1 bonus or a 2-for-1 split), 2,3 takes
     them to two thirds (1 new share per 2 held, announced as a "1:2 bonus"), and
-    5,1 multiplies them by 5 (a 5-into-1 consolidation). A demerger's ratio is also
-    a price factor, but it does not change the share count, so adj_volume ignores it.
+    5,1 multiplies them by 5 (a 5-into-1 consolidation). A demerger's or rights
+    issue's ratio is also a price factor, but adj_volume ignores it.
     Dividends use the standard total-return factor (prev_close - amount) / prev_close.
     """
-    if action_type in SHARE_COUNT_ACTIONS or action_type == "demerger":
+    if action_type in RATIO_ACTIONS:
         return float(ratio_from) / float(ratio_to)
     if action_type == "dividend":
         if prev_close is None:

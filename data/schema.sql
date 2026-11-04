@@ -46,7 +46,7 @@ REVOKE UPDATE, DELETE, TRUNCATE ON prices_raw FROM nse_app;
 CREATE TABLE IF NOT EXISTS corporate_actions (
   symbol TEXT,
   ex_date DATE,
-  action_type TEXT,  -- split | bonus | split+bonus (one event, one combined factor) | demerger (price factor only) | dividend | consolidation
+  action_type TEXT,  -- split | bonus | split+bonus (one event, one combined factor) | demerger (price factor only) | rights (price factor only) | dividend | consolidation
   ratio_from NUMERIC,
   ratio_to NUMERIC,
   dividend_amount NUMERIC,

@@ -5,14 +5,15 @@ import csv
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from data.adjust import SHARE_COUNT_ACTIONS, last_close_before
+from data.adjust import RATIO_ACTIONS, last_close_before
 from data.db import get_connection
 
 # ratio_from/ratio_to is the PRICE adjustment factor, as entered by hand from the
 # company's exchange announcement: 1,2 multiplies pre-ex-date prices by 1/2;
 # 2,3 by 2/3. "split+bonus" is one combined event on one ex-date carrying the
 # single combined factor. A demerger's ratio is the published special pre-open
-# price over the prior close. The observed price ratio is only a cross-check and
+# price over the prior close. A rights issue's is TERP over the prior close,
+# entered as (N x P + R x issue price) / ((N + R) x P). The observed price ratio is only a cross-check and
 # the candidate file's nearest_clean_fraction column is ignored entirely.
 FLAG_TOLERANCE = 0.10
 
@@ -21,10 +22,9 @@ FLAG_TOLERANCE = 0.10
 _KNOWN_GAPS = {
     "ADANIENT": "renewable-energy spin-off, ex-date 2018-04-05, not in the candidate list; "
     "also demergers and an unexplained 2017-04-26 drop",
-    "BHARTIARTL": "rights issues in 2019 and 2021; rights need an adjustment the system does not support yet",
-    "TATACONSUM": "symbol rename; history split across symbols",
-    "ETERNAL": "symbol rename; history split across symbols",
-    "TMPV": "demerger; history split across symbols",
+    "BHARTIARTL": "rights issues in 2019 and 2021 are not entered",
+    "TATACONSUM": "2024-07-26 rights issue awaits approval",
+    "TMPV": "bars only from 2025-10-24, too little history",
 }
 
 
@@ -69,7 +69,7 @@ def review(rows: list[dict], conn) -> list[dict]:
         ratio_from = ratio_to = dividend_amount = None
         if r["action_type"] == "dividend":
             dividend_amount = _positive_decimal(r, "dividend_amount")
-        elif r["action_type"] in SHARE_COUNT_ACTIONS or r["action_type"] == "demerger":
+        elif r["action_type"] in RATIO_ACTIONS:
             ratio_from = _positive_decimal(r, "ratio_from")
             ratio_to = _positive_decimal(r, "ratio_to")
         else:
