@@ -6,7 +6,9 @@ Updated 2026-11-04. The spec, the current goal and the integrity rules are in `C
 
 Find out which price-and-volume strategies would have made money on large, liquid NSE stocks after all real trading costs and constraints, and in which market conditions. Then show a morning shortlist only for strategies that pass. A strategy that fails is a valid result.
 
-## Where we are: Phase 2 built, waiting at STOP 2
+## Where we are: Phase 4 gate failed, waiting at STOP 3
+
+Detected levels do not beat random walks on the fixed pass rule (see Phase 4 in `CLAUDE.md`). The user decides what happens next.
 
 | Area | State |
 |---|---|
@@ -20,9 +22,7 @@ Find out which price-and-volume strategies would have made money on large, liqui
 
 | Phase | What | Needs from the user |
 |---|---|---|
-| 2 | Cost rates and the benchmark gap | Verify at STOP 2 |
-| 3 S/R and trendlines | Pivots, levels, convex-hull trendlines | Nothing unless blocked |
-| 4 Random-walk gate | Real vs synthetic detector comparison | Decide what happens next |
+| 4 Random-walk gate | Failed | Decide what happens next |
 | 5 Six strategies | Fixed parameters, baselines, one holdout run | Approve which strategies continue |
 | 6 Morning shortlist | Nightly job, chart page, paper-trading log | Approved strategies only |
 
@@ -32,9 +32,7 @@ Rough estimates for part-time work in sessions. My earlier estimates on this pro
 
 | Phase | Estimate |
 |---|---|
-| 3 | 3–5 days |
-| 4 | 2–3 days |
-| 5 | About 1 week |
+| 5 | About 1 week, depending on the gate decision |
 | 6 | 1 week, only if a strategy passes |
 
-If Phase 4 shows the detector is no better than random, the three level-based strategies stop there.
+Strategies 1 and 2 use the levels that failed the gate.

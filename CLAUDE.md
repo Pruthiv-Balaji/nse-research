@@ -315,6 +315,17 @@ Run the Phase 3 detector over 100 real symbols and 100 synthetic series. Compare
 - **Comparison:** per symbol, real against the mean of its 20 synthetic series, for levels per date, touches per level and hit rate. Two-sided Wilcoxon signed-rank test across symbols.
 - **Pass rule:** on pivot-cluster levels, real's hit rate must beat **both** generators with a median per-symbol advantage of at least 2 percentage points and p < 0.01. Otherwise the gate fails, and the user decides what happens next. Thresholds are not changed to make it pass.
 
+### Result (2026-11-04): the gate failed
+Run from commit `c22abf9`, seed 20261104, 46 of the 47 symbols (ETERNAL has too few bars before the holdout). Full output: `C:\Users\Pruthiv\nse-work\phase4_gate.json`.
+
+| Pivot-cluster levels, per symbol | Real median | Bootstrap median | GBM median | Median advantage vs bootstrap | vs GBM |
+|---|---|---|---|---|---|
+| Hit rate | 59.3% | 58.5% | 67.7% | +1.1 pts, p = 0.24 | -7.8 pts, p < 0.001 |
+| Touches per level | 4.02 | 3.99 | 4.71 | +0.09, p = 0.14 | -0.72, p < 0.001 |
+| Levels per date | 6.21 | 6.30 | 6.12 | -0.07, p = 0.20 | +0.15, p = 0.06 |
+
+Real prices do not beat random walks on the pass rule. Volume-profile levels fail the same comparison on hit rate (+1.2 pts, p = 0.12; -7.4 pts, p < 0.001). A raw hit rate near 60% means nothing on its own, because random walks score the same or higher. Trendlines were not part of the gate's fixed design. What happens next is the user's decision.
+
 ### Interpretation
 - Real ≈ synthetic → the detector is measuring artifacts of its own algorithm, not market structure. Stop. Change the detector, not the threshold.
 - Real significantly higher → proceed.
