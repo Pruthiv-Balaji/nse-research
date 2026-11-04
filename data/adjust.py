@@ -5,7 +5,8 @@ import pandas as pd
 
 from data.db import get_connection
 
-_SHARE_COUNT_ACTIONS = {"split", "bonus", "consolidation"}
+# "split+bonus" is one event on one ex-date carrying a single combined factor.
+_SHARE_COUNT_ACTIONS = {"split", "bonus", "split+bonus", "consolidation"}
 
 
 def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_close):

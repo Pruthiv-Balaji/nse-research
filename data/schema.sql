@@ -42,7 +42,7 @@ ALTER TABLE prices_raw ALTER COLUMN series DROP DEFAULT;
 CREATE TABLE IF NOT EXISTS corporate_actions (
   symbol TEXT,
   ex_date DATE,
-  action_type TEXT,  -- split | bonus | dividend | consolidation
+  action_type TEXT,  -- split | bonus | split+bonus (one event, one combined factor) | dividend | consolidation
   ratio_from NUMERIC,
   ratio_to NUMERIC,
   dividend_amount NUMERIC,
