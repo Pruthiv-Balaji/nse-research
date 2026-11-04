@@ -232,7 +232,8 @@ Fills are worse than the bar's open by 0.1% per side, for this large-cap univers
 - **Sizing:** whole shares, targeting equity / max positions at the previous close, cut until the cash covers the charges.
 - **Charges:** rounded to the paisa per component per fill. Current rates apply to every year, though past rates differed.
 - **Returns exclude ordinary dividends,** so results compare with a price index, not a total-return one.
-- **Benchmark check (done-condition):** buy-and-hold of the current-constituent universe cannot reproduce a point-in-time index, because it holds only today's survivors. Measured 2016-01-01 to 2025-10-31: net CAGR 19.08% against 12.69% for the Nifty 50. The user decides at STOP 2 whether this is acceptable.
+- **Rates:** verified by the user 2026-11-04 against Zerodha's charges page and the NSE circular (Rs 307 per crore from 2026-03-01). Current rates are applied to all years; pre-July-2020 stamp duty varied by state. Known small inaccuracy.
+- **Benchmark gap accepted as survivorship bias (user decision, 2026-11-04).** Buy-and-hold of the current-constituent universe, 2016-01-01 to 2025-10-31: net CAGR 19.08% against 12.69% for the Nifty 50. The universe is today's Nifty 50, so absolute returns are inflated by roughly 6 points a year versus the index. **Reports must present strategies only relative to the same-universe baselines, never as standalone absolute returns.**
 
 ### Cost model
 
@@ -306,6 +307,14 @@ Run the Phase 3 detector over 100 real symbols and 100 synthetic series. Compare
 - Mean touch count per level
 - Forward-looking hit rate: how often price reverses within X ATR of a detected level
 
+### Fixed test design (written 2026-11-04, before the detector ran on any real data)
+- **Series:** each universe symbol's adjusted bars to 2025-10-31 (the holdout stays shut), against 20 synthetic series per symbol from each generator: bootstrap of its real daily log returns, and GBM with its mean and standard deviation. Same length and start price. Each synthetic bar borrows a real bar's high/low/open shape and volume. Seed 20261104.
+- **Detector:** pivots k=5, pivot-cluster levels over 252 sessions with 0.5 ATR(14) clustering tolerance and at least 2 touches. Volume-profile levels are reported alongside.
+- **Sampling:** every 21 sessions, once 252 sessions of history exist.
+- **Reversal:** a level counts as approached on the first of the next 63 bars within 0.25 ATR of it. Within 20 bars after that, the first close at least 1 ATR back on the original side is a reversal, and the first close at least 1 ATR through the level is a break. Neither is not counted. Hit rate = reversals / (reversals + breaks).
+- **Comparison:** per symbol, real against the mean of its 20 synthetic series, for levels per date, touches per level and hit rate. Two-sided Wilcoxon signed-rank test across symbols.
+- **Pass rule:** on pivot-cluster levels, real's hit rate must beat **both** generators with a median per-symbol advantage of at least 2 percentage points and p < 0.01. Otherwise the gate fails, and the user decides what happens next. Thresholds are not changed to make it pass.
+
 ### Interpretation
 - Real ≈ synthetic → the detector is measuring artifacts of its own algorithm, not market structure. Stop. Change the detector, not the threshold.
 - Real significantly higher → proceed.
@@ -371,6 +380,10 @@ A morning shortlist is delivered and charts render with overlays.
 **This is a backlog, not a plan.** Nothing here is current work and nothing here gets built early. Each item is gated on its prerequisite phase being both *complete* and *proven* — meaning that phase's done-condition is met, not merely that its code exists. Each item also needs its own done-condition written before implementation starts.
 
 Everything above still governs: the non-goals stand, the phase order stands, and the no-premature-abstraction rule stands. In particular, do not add scaffolding, config surface, or abstraction layers to earlier phases in anticipation of anything listed here.
+
+### Depends on Phase 1 and the Phase 5 result
+
+- **Point-in-time universe.** Rebuild the universe from historical Nifty 50 constituents (point-in-time membership) to remove the survivorship bias in today's-constituents backtests. Each added symbol needs the same corporate-action verification first.
 
 ### Depends on Phase 3 (S/R and trendline detection)
 
