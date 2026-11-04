@@ -28,10 +28,11 @@ def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_clos
     For split/bonus/split+bonus/consolidation, ratio_from/ratio_to IS the price
     factor: 1,2 halves earlier prices (a 1:1 bonus or a 2-for-1 split), 2,3 takes
     them to two thirds (1 new share per 2 held, announced as a "1:2 bonus"), and
-    5,1 multiplies them by 5 (a 5-into-1 consolidation).
+    5,1 multiplies them by 5 (a 5-into-1 consolidation). A demerger's ratio is also
+    a price factor, but it does not change the share count, so adj_volume ignores it.
     Dividends use the standard total-return factor (prev_close - amount) / prev_close.
     """
-    if action_type in SHARE_COUNT_ACTIONS:
+    if action_type in SHARE_COUNT_ACTIONS or action_type == "demerger":
         return float(ratio_from) / float(ratio_to)
     if action_type == "dividend":
         if prev_close is None:

@@ -24,6 +24,7 @@ _KNOWN_GAPS = {
     "TATACONSUM": "symbol rename; history split across symbols",
     "ETERNAL": "symbol rename; history split across symbols",
     "TMPV": "demerger; history split across symbols",
+    "HINDUNILVR": "Kwality Wall's demerger, ex-date 2025-12-05, has no recorded factor",
 }
 
 
@@ -41,24 +42,38 @@ def _resolved(row: dict) -> bool:
     return row["confirmed"].lower() in ("y", "n")
 
 
+def _demerger_without_factor(row: dict) -> bool:
+    return _confirmed(row) and row["action_type"] == "demerger" and not (row["ratio_from"] or row["ratio_to"])
+
+
+def _positive_decimal(row: dict, column: str) -> Decimal:
+    try:
+        value = Decimal(row.get(column, ""))
+    except InvalidOperation as exc:
+        raise ValueError(f"{row['symbol']} {row['date']}: confirmed row needs numeric {column}") from exc
+    if not (value.is_finite() and value > 0):
+        raise ValueError(f"{row['symbol']} {row['date']}: confirmed row needs positive {column}")
+    return value
+
+
 def review(rows: list[dict], conn) -> list[dict]:
-    """For each confirmed split/bonus/split+bonus/consolidation row: the announced
-    factor (ratio_from / ratio_to) beside the observed close-to-close ratio, and
-    whether they are more than FLAG_TOLERANCE apart. Demergers carry no factor
-    and are not reviewed here. Raises on an unsupported action_type, a missing
-    ratio, or an ex-date with no bar."""
+    """For each confirmed row with a factor: the announced factor beside the observed
+    close-to-close ratio, and whether they are more than FLAG_TOLERANCE apart. The
+    factor is ratio_from / ratio_to, or for a dividend (prior close - amount) /
+    prior close. A confirmed demerger with no factor is not reviewed here. Raises
+    on an unsupported action_type, a missing value, or an ex-date with no bar."""
     items = []
     for r in rows:
-        if not _confirmed(r) or r["action_type"] == "demerger":
+        if not _confirmed(r) or _demerger_without_factor(r):
             continue
-        if r["action_type"] not in SHARE_COUNT_ACTIONS:
+        ratio_from = ratio_to = dividend_amount = None
+        if r["action_type"] == "dividend":
+            dividend_amount = _positive_decimal(r, "dividend_amount")
+        elif r["action_type"] in SHARE_COUNT_ACTIONS or r["action_type"] == "demerger":
+            ratio_from = _positive_decimal(r, "ratio_from")
+            ratio_to = _positive_decimal(r, "ratio_to")
+        else:
             raise ValueError(f"{r['symbol']} {r['date']}: unsupported action_type {r['action_type']!r}")
-        try:
-            ratio_from, ratio_to = Decimal(r["ratio_from"]), Decimal(r["ratio_to"])
-        except InvalidOperation as exc:
-            raise ValueError(f"{r['symbol']} {r['date']}: confirmed row needs numeric ratio_from/ratio_to") from exc
-        if not (ratio_from.is_finite() and ratio_to.is_finite() and ratio_from > 0 and ratio_to > 0):
-            raise ValueError(f"{r['symbol']} {r['date']}: confirmed row needs positive ratio_from/ratio_to")
         ex_date = date.fromisoformat(r["date"])
         with conn.cursor() as cur:
             cur.execute("SELECT close FROM prices_raw WHERE symbol = %s AND date = %s", (r["symbol"], ex_date))
@@ -66,16 +81,38 @@ def review(rows: list[dict], conn) -> list[dict]:
         prior_close = last_close_before(conn, r["symbol"], ex_date)
         if bar is None or prior_close is None:
             raise ValueError(f"{r['symbol']} {ex_date}: no bar on the ex-date or none before it")
-        announced = float(ratio_from / ratio_to)
+        if dividend_amount is not None:
+            announced = float((prior_close - dividend_amount) / prior_close)
+        else:
+            announced = float(ratio_from / ratio_to)
         observed = float(bar[0] / prior_close)
         deviation = observed / announced - 1
         items.append({
             "symbol": r["symbol"], "ex_date": ex_date, "action_type": r["action_type"],
-            "ratio_from": ratio_from, "ratio_to": ratio_to,
+            "ratio_from": ratio_from, "ratio_to": ratio_to, "dividend_amount": dividend_amount,
             "announced": announced, "observed": observed, "deviation": deviation,
             "flagged": abs(deviation) > FLAG_TOLERANCE,
         })
     return items
+
+
+def mark_reviewed(symbols: list[str], conn, checked_at: date) -> None:
+    """Set corporate_actions_checked_at for symbols a person has checked and found
+    to have no actions to record, so they have no confirmed row to imply it. Does
+    not commit, and keeps the date of any symbol already marked."""
+    gaps = sorted(set(symbols) & set(_KNOWN_GAPS))
+    if gaps:
+        raise ValueError(f"known gaps cannot be marked reviewed: {gaps}")
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM symbols WHERE symbol = ANY(%s)", (symbols,))
+        found = cur.fetchone()[0]
+        if found != len(set(symbols)):
+            raise ValueError(f"{len(set(symbols))} symbols to mark reviewed but {found} found in symbols")
+        cur.execute(
+            """UPDATE symbols SET corporate_actions_checked_at = %s
+               WHERE symbol = ANY(%s) AND corporate_actions_checked_at IS NULL""",
+            (checked_at, symbols),
+        )
 
 
 def ingest(rows: list[dict], conn, checked_at: date) -> dict:
@@ -83,7 +120,7 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
     symbols.corporate_actions_checked_at for fully resolved symbols. Does not commit.
 
     A symbol is marked checked only if it has at least one confirmed action, no
-    unexplained (blank) row, no demerger (no factor exists for it), and is not a
+    unexplained (blank) row, no confirmed demerger without a factor, and is not a
     known gap. An existing row with a different factor is refused, never
     overwritten. A re-run changes nothing, including the date a symbol was first
     marked.
@@ -94,30 +131,30 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
     with conn.cursor() as cur:
         for it in items:
             cur.execute(
-                """SELECT ratio_from, ratio_to FROM corporate_actions
+                """SELECT ratio_from, ratio_to, dividend_amount FROM corporate_actions
                    WHERE symbol = %s AND ex_date = %s AND action_type = %s""",
                 (it["symbol"], it["ex_date"], it["action_type"]),
             )
             existing = cur.fetchone()
+            entered = (it["ratio_from"], it["ratio_to"], it["dividend_amount"])
             if existing is None:
                 cur.execute(
-                    """INSERT INTO corporate_actions (symbol, ex_date, action_type, ratio_from, ratio_to)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    (it["symbol"], it["ex_date"], it["action_type"], it["ratio_from"], it["ratio_to"]),
+                    """INSERT INTO corporate_actions (symbol, ex_date, action_type, ratio_from, ratio_to, dividend_amount)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (it["symbol"], it["ex_date"], it["action_type"], *entered),
                 )
                 inserted += 1
-            elif (existing[0], existing[1]) == (it["ratio_from"], it["ratio_to"]):
+            elif existing == entered:
                 unchanged += 1
             else:
                 raise ValueError(
-                    f"{it['symbol']} {it['ex_date']}: corporate_actions already holds "
-                    f"{existing[0]}:{existing[1]}, file says {it['ratio_from']}:{it['ratio_to']}"
+                    f"{it['symbol']} {it['ex_date']}: corporate_actions already holds {existing}, file says {entered}"
                 )
 
     symbols = {r["symbol"] for r in rows}
     has_action = {it["symbol"] for it in items}
     blocked = {r["symbol"] for r in rows if not _resolved(r)}
-    blocked |= {r["symbol"] for r in rows if _confirmed(r) and r["action_type"] == "demerger"}
+    blocked |= {r["symbol"] for r in rows if _demerger_without_factor(r)}
     blocked |= set(_KNOWN_GAPS)
     covered = sorted((symbols & has_action) - blocked)
     with conn.cursor() as cur:
@@ -136,7 +173,7 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
         "unchanged": unchanged,
         "covered": covered,
         "not_covered": sorted(symbols - set(covered)),
-        "demergers": sorted((r["symbol"], r["date"]) for r in rows if _confirmed(r) and r["action_type"] == "demerger"),
+        "demergers_without_factor": sorted((r["symbol"], r["date"]) for r in rows if _demerger_without_factor(r)),
         "known_gaps": {s: reason for s, reason in _KNOWN_GAPS.items() if s in symbols},
     }
 
@@ -145,7 +182,7 @@ def _print_review(items: list[dict]) -> None:
     print(f"{'symbol':<11}{'ex-date':<12}{'type':<12}{'announced':>10}{'observed':>10}{'diff':>8}  flag")
     for it in items:
         print(f"{it['symbol']:<11}{it['ex_date']!s:<12}{it['action_type']:<12}"
-              f"{it['ratio_from']}:{it['ratio_to']:<7}{it['announced']:>10.4f}{it['observed']:>10.4f}"
+              f"{it['announced']:>10.4f}{it['observed']:>10.4f}"
               f"{it['deviation']:>+8.1%}  {'FLAG' if it['flagged'] else ''}")
     print(f"\n{len(items)} confirmed rows with a factor; {sum(i['flagged'] for i in items)} flagged "
           f"(more than {FLAG_TOLERANCE:.0%} apart)")
@@ -155,6 +192,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Ingest hand-confirmed corporate actions from the candidate CSV.")
     parser.add_argument("csv_path")
     parser.add_argument("--apply", action="store_true", help="write to the database (default: report only)")
+    parser.add_argument("--reviewed", nargs="*", default=[], help="symbols checked by hand and found to have no actions")
     args = parser.parse_args()
 
     rows = read_candidates(args.csv_path)
@@ -165,6 +203,7 @@ def main() -> None:
             print("report only; re-run with --apply to ingest")
             return
         result = ingest(rows, conn, date.today())
+        mark_reviewed(args.reviewed, conn, date.today())
         conn.commit()
         _print_review(result["items"])
         for symbol, reason in result["known_gaps"].items():

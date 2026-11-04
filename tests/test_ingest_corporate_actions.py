@@ -10,11 +10,12 @@ from decimal import Decimal
 import pytest
 
 from data.adjust import get_adjusted
-from data.ingest_corporate_actions import ingest, read_candidates, review
+from data.ingest_corporate_actions import ingest, mark_reviewed, read_candidates, review
 
 _HEADER = [
     "symbol", "date", "prior_date", "prior_close", "close", "ratio", "nearest_clean_fraction",
     "volume_vs_5_session_median", "action_type", "ratio_from", "ratio_to", "source_url", "confirmed", "note",
+    "dividend_amount",
 ]
 _PRIOR, _EX = date(2099, 3, 1), date(2099, 3, 2)
 _TODAY = date(2099, 6, 1)
@@ -33,10 +34,10 @@ def _symbol(conn, symbol, prior_close=100, ex_close=50):
             )
 
 
-def _row(symbol, action="bonus", ratio_from="1", ratio_to="2", confirmed="y", clean="2/9", ex=_EX):
+def _row(symbol, action="bonus", ratio_from="1", ratio_to="2", confirmed="y", clean="2/9", ex=_EX, dividend=""):
     r = dict.fromkeys(_HEADER, "")
     r.update(symbol=symbol, date=ex.isoformat(), action_type=action, ratio_from=ratio_from,
-             ratio_to=ratio_to, confirmed=confirmed, nearest_clean_fraction=clean)
+             ratio_to=ratio_to, confirmed=confirmed, nearest_clean_fraction=clean, dividend_amount=dividend)
     return r
 
 
@@ -157,13 +158,76 @@ def test_rerun_is_a_noop_and_a_changed_factor_is_refused(db_conn, tmp_path):
 def test_unsupported_or_incomplete_confirmed_rows_raise(db_conn, tmp_path):
     _symbol(db_conn, "ZTESTA")
     with pytest.raises(ValueError, match="unsupported action_type"):
-        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="dividend")])), db_conn, _TODAY)
-    with pytest.raises(ValueError, match="numeric ratio_from/ratio_to"):
+        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="rights")])), db_conn, _TODAY)
+    with pytest.raises(ValueError, match="numeric ratio_to"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="")])), db_conn, _TODAY)
-    with pytest.raises(ValueError, match="positive ratio_from/ratio_to"):
+    with pytest.raises(ValueError, match="positive ratio_to"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="0")])), db_conn, _TODAY)
-    with pytest.raises(ValueError, match="positive ratio_from/ratio_to"):
+    with pytest.raises(ValueError, match="positive ratio_to"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="Infinity")])), db_conn, _TODAY)
+    with pytest.raises(ValueError, match="numeric dividend_amount"):
+        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="dividend")])), db_conn, _TODAY)
+
+
+def test_demerger_with_a_factor_adjusts_price_but_not_volume(db_conn, tmp_path):
+    # By hand: factor 9/10, so 100 x 0.9 = 90. The share count is unchanged, so the
+    # 1000 shares stay 1000 (a split with this factor would give 1000 / 0.9 = 1111.1).
+    _symbol(db_conn, "ZTESTA", prior_close=100, ex_close=91)
+    rows = read_candidates(_csv(tmp_path, [_row("ZTESTA", action="demerger", ratio_from="9", ratio_to="10")]))
+    result = ingest(rows, db_conn, _TODAY)
+    assert result["items"][0]["announced"] == pytest.approx(0.9, abs=1e-12)
+    assert result["covered"] == ["ZTESTA"]
+    df = get_adjusted("ZTESTA", _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(90.0, abs=1e-9)
+    assert list(df["adj_volume"]) == [1000.0, 1000.0]
+
+
+def test_demerger_without_a_factor_is_not_inserted_and_is_listed(db_conn, tmp_path):
+    _symbol(db_conn, "ZTESTA")
+    rows = read_candidates(_csv(tmp_path, [_row("ZTESTA", action="demerger", ratio_from="", ratio_to="")]))
+    result = ingest(rows, db_conn, _TODAY)
+    assert _stored(db_conn, "ZTESTA") == []
+    assert result["demergers_without_factor"] == [("ZTESTA", _EX.isoformat())]
+    assert result["covered"] == []
+
+
+def test_ntpc_2015_debenture_as_a_dividend_adjusts_price_not_volume(db_conn, tmp_path):
+    # By hand: (154.75 - 12.50) / 154.75 = 0.919225; adjusted prior close 142.25.
+    # Observed 145.50 / 154.75 = 0.940226, which is +2.3% from the announced factor.
+    _symbol(db_conn, "NTPC", prior_close=154.75, ex_close=145.50)
+    rows = read_candidates(_csv(tmp_path, [_row("NTPC", action="dividend", ratio_from="", ratio_to="", dividend="12.50")]))
+    result = ingest(rows, db_conn, _TODAY)
+    assert result["items"][0]["announced"] == pytest.approx(0.919225, abs=1e-6)
+    assert result["items"][0]["flagged"] is False
+    df = get_adjusted("NTPC", _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(142.25, abs=1e-9)
+    assert list(df["adj_volume"]) == [1000.0, 1000.0]
+    assert _checked(db_conn, "NTPC") == _TODAY
+
+
+def test_ntpc_2019_bonus_uses_the_entered_five_sixths(db_conn, tmp_path):
+    # By hand: 158.75 x 5/6 = 132.2917; volume 1000 / (5/6) = 1200.
+    _symbol(db_conn, "NTPC", prior_close=158.75, ex_close=134.90)
+    ingest(read_candidates(_csv(tmp_path, [_row("NTPC", ratio_from="5", ratio_to="6")])), db_conn, _TODAY)
+    df = get_adjusted("NTPC", _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(132.2917, abs=0.001)
+    assert df.loc[0, "adj_volume"] == pytest.approx(1200.0, abs=1e-9)
+
+
+def test_mark_reviewed_sets_the_date_once_and_refuses_known_gaps_and_unknown_symbols(db_conn):
+    _symbol(db_conn, "ZTESTA")
+    mark_reviewed(["ZTESTA"], db_conn, _TODAY)
+    assert _checked(db_conn, "ZTESTA") == _TODAY
+    mark_reviewed(["ZTESTA"], db_conn, date(2099, 7, 1))
+    assert _checked(db_conn, "ZTESTA") == _TODAY
+
+    _symbol(db_conn, "HINDUNILVR")
+    with pytest.raises(ValueError, match="known gaps cannot be marked reviewed: \\['HINDUNILVR'\\]"):
+        mark_reviewed(["HINDUNILVR"], db_conn, _TODAY)
+    assert _checked(db_conn, "HINDUNILVR") is None
+
+    with pytest.raises(ValueError, match="1 symbols to mark reviewed but 0 found"):
+        mark_reviewed(["ZTESTNOSUCH"], db_conn, _TODAY)
 
 
 def test_confirmed_row_without_an_ex_date_bar_raises(db_conn, tmp_path):
