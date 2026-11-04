@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from data.db import get_connection
 
@@ -54,9 +54,9 @@ def review(rows: list[dict], conn) -> list[dict]:
             raise ValueError(f"{r['symbol']} {r['date']}: unsupported action_type {r['action_type']!r}")
         try:
             ratio_from, ratio_to = Decimal(r["ratio_from"]), Decimal(r["ratio_to"])
-        except Exception:
-            ratio_from = ratio_to = Decimal(0)
-        if ratio_from <= 0 or ratio_to <= 0:
+        except InvalidOperation as exc:
+            raise ValueError(f"{r['symbol']} {r['date']}: confirmed row needs numeric ratio_from/ratio_to") from exc
+        if not (ratio_from.is_finite() and ratio_to.is_finite() and ratio_from > 0 and ratio_to > 0):
             raise ValueError(f"{r['symbol']} {r['date']}: confirmed row needs positive ratio_from/ratio_to")
         ex_date = date.fromisoformat(r["date"])
         with conn.cursor() as cur:
@@ -90,7 +90,8 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
     A symbol is marked checked only if it has at least one confirmed action, no
     unexplained (blank) row, no demerger (no factor exists for it), and is not a
     known gap. An existing row with a different factor is refused, never
-    overwritten.
+    overwritten. A re-run changes nothing, including the date a symbol was first
+    marked.
     """
     items = review(rows, conn)
 
@@ -125,12 +126,15 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
     blocked |= set(_KNOWN_GAPS)
     covered = sorted((symbols & has_action) - blocked)
     with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM symbols WHERE symbol = ANY(%s)", (covered,))
+        found = cur.fetchone()[0]
+        if found != len(covered):
+            raise ValueError(f"{len(covered)} symbols to mark checked but {found} found in symbols")
         cur.execute(
-            "UPDATE symbols SET corporate_actions_checked_at = %s WHERE symbol = ANY(%s)",
+            """UPDATE symbols SET corporate_actions_checked_at = %s
+               WHERE symbol = ANY(%s) AND corporate_actions_checked_at IS NULL""",
             (checked_at, covered),
         )
-        if cur.rowcount != len(covered):
-            raise ValueError(f"{len(covered)} symbols to mark checked but {cur.rowcount} found in symbols")
     return {"inserted": inserted, "unchanged": unchanged, "covered": covered,
             "not_covered": sorted(symbols - set(covered)), "demergers": sorted(
                 (r["symbol"], r["date"]) for r in rows if _confirmed(r) and r["action_type"] == "demerger")}

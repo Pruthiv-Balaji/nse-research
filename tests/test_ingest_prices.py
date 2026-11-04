@@ -126,10 +126,30 @@ def test_rerun_after_series_ingest_fetches_nothing(db_conn):
 
 def test_non_trading_day_returns_status_without_error(db_conn):
     result = ingest_bhavcopy_for_date(
-        date(2099, 1, 3), conn=db_conn, fetch=lambda dt: None  # a Saturday
+        date(2024, 8, 10), conn=db_conn, fetch=lambda dt: None  # a Saturday
     )
     assert result.status == "non_trading_day"
     assert result.rows == 0
+
+
+@pytest.mark.parametrize("dt", [date(2024, 8, 12), date(2024, 8, 13)])  # today, and a future date
+def test_no_file_for_today_or_later_is_not_yet_published_not_a_holiday(db_conn, dt):
+    result = ingest_bhavcopy_for_date(dt, conn=db_conn, fetch=lambda d: None, today=date(2024, 8, 12))
+    assert result.status == "not_yet_published"
+    assert result.rows == 0
+
+
+def test_yesterdays_file_served_for_today_is_not_yet_published(db_conn):
+    # Before the evening upload NSE can answer today's URL with the previous file.
+    today = date(2024, 8, 5)  # fixture file claims 04-Aug-2024
+    result = ingest_bhavcopy_for_date(today, conn=db_conn, fetch=lambda d: _NEW_FORMAT_TEXT, today=today)
+    assert result.status == "not_yet_published"
+    assert result.rows == 0
+
+
+def test_no_file_for_the_day_before_today_is_a_non_trading_day(db_conn):
+    result = ingest_bhavcopy_for_date(date(2024, 8, 11), conn=db_conn, fetch=lambda d: None, today=date(2024, 8, 12))
+    assert result.status == "non_trading_day"
 
 
 def test_holiday_serving_prior_days_file_is_rejected(db_conn):

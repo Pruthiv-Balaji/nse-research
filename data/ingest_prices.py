@@ -3,7 +3,7 @@
 import io
 import zipfile
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 from jugaad_data.nse import NSEArchives
@@ -24,6 +24,8 @@ _OLD_FORMAT_CUTOVER = date(2024, 7, 8)
 # bonds, N* notes, ...) is deliberately excluded.
 _INGESTED_SERIES = ("EQ", "BE", "BZ")
 
+_IST = timezone(timedelta(hours=5, minutes=30))
+
 
 class SeriesCollisionError(ValueError):
     """A symbol appears in more than one ingested series (or twice) in one file.
@@ -35,7 +37,7 @@ class SeriesCollisionError(ValueError):
 
 @dataclass
 class IngestResult:
-    status: str  # "inserted" | "already_present" | "non_trading_day"
+    status: str  # "inserted" | "already_present" | "non_trading_day" | "not_yet_published"
     rows: int = 0
 
 
@@ -136,7 +138,11 @@ def _parse_new_format(text: str) -> tuple[pd.DataFrame, date]:
     return bars, file_date
 
 
-def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
+def _today_ist() -> date:
+    return datetime.now(_IST).date()
+
+
+def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None, today: date | None = None) -> IngestResult:
     """Fetch + store one day's EQ/BE/BZ-series bhavcopy into prices_raw.
 
     Idempotent: if prices_raw already holds a BE or BZ row for `dt`, the
@@ -163,6 +169,9 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
     "Availability" means the file NSE returns actually carries `dt` inside it:
     a holiday request comes back 200 with the *previous* session's file, so
     the internal date is checked and a mismatch counts as a non-trading day.
+    The exception is `dt` on or after today (IST, or `today` if given): the file
+    may simply not be out yet, so the status is "not_yet_published". Neither
+    status writes a row, so a later run tries the date again.
     """
     fetch = fetch or _default_fetch
     owns_conn = conn is None
@@ -176,9 +185,13 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
             if cur.fetchone() is not None:
                 return IngestResult(status="already_present")
 
+        # NSE publishes in the evening IST, so no file for today says nothing
+        # about whether today is a trading day.
+        no_file = "not_yet_published" if dt >= (today or _today_ist()) else "non_trading_day"
+
         text = fetch(dt)
         if text is None:
-            return IngestResult(status="non_trading_day")
+            return IngestResult(status=no_file)
 
         parse = _parse_old_format if dt < _OLD_FORMAT_CUTOVER else _parse_new_format
         bars, file_date = parse(text)
@@ -190,7 +203,7 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None) -> IngestResult:
         # holiday date and fabricate a phantom trading day that duplicates the
         # prior session. The file's own date is the authority, not the URL.
         if file_date != dt:
-            return IngestResult(status="non_trading_day")
+            return IngestResult(status=no_file)
 
         dup = bars[bars.duplicated("symbol", keep=False)]
         if not dup.empty:

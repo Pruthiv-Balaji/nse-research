@@ -161,6 +161,20 @@ def test_dividend_applies_total_return_factor(db_conn):
     assert on_ex_date["adj_factor"] == pytest.approx(1.0)
 
 
+def test_dividend_not_below_the_previous_close_raises(db_conn):
+    _insert_prices(db_conn, "TESTBIGDIV", [(date(2024, 3, 1), 4, 4, 4, 4, 400), (date(2024, 3, 4), 4, 4, 4, 4, 400)])
+    _insert_action(db_conn, "TESTBIGDIV", date(2024, 3, 4), "dividend", dividend_amount=5)
+    with pytest.raises(ValueError, match="dividend 5 is not below the previous close 4.0"):
+        get_adjusted("TESTBIGDIV", date(2024, 3, 1), date(2024, 3, 4), conn=db_conn)
+
+
+def test_dividend_with_no_earlier_close_raises(db_conn):
+    _insert_prices(db_conn, "TESTNOPRIOR", [(date(2024, 3, 4), 4, 4, 4, 4, 400)])
+    _insert_action(db_conn, "TESTNOPRIOR", date(2024, 3, 4), "dividend", dividend_amount=1)
+    with pytest.raises(ValueError, match="no earlier close"):
+        get_adjusted("TESTNOPRIOR", date(2024, 3, 4), date(2024, 3, 4), conn=db_conn)
+
+
 def test_multiple_actions_compound_correctly(db_conn):
     symbol = "TESTMULTI"
     _insert_prices(

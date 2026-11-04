@@ -21,8 +21,10 @@ def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_clos
     if action_type in _SHARE_COUNT_ACTIONS:
         return float(ratio_from) / float(ratio_to)
     if action_type == "dividend":
-        if prev_close is None or prev_close <= float(dividend_amount):
-            return 1.0
+        if prev_close is None:
+            raise ValueError("dividend ex-date has no earlier close to adjust against")
+        if prev_close <= float(dividend_amount):
+            raise ValueError(f"dividend {dividend_amount} is not below the previous close {prev_close}")
         return (prev_close - float(dividend_amount)) / prev_close
     raise ValueError(f"unknown action_type: {action_type!r}")
 

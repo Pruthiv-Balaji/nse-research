@@ -9,6 +9,30 @@ A research system for Indian equities (NSE). Two deliverables:
 
 The harness is the primary artifact. The web app is only worth building for rules the harness shows are not worthless.
 
+## Current goal and scope (narrowed 2026-11-04; wins over anything below that conflicts)
+
+**Goal:** find out which price-and-volume strategies would have made money on large, liquid NSE stocks after all real trading costs and constraints, and in which market conditions. Then show a morning shortlist only for strategies that pass.
+
+- **Strategies:** 6, not ~40, with parameters fixed in the Phase 5 list before any backtest runs.
+- **Universe:** current Nifty 50 symbols with `corporate_actions_checked_at` set. This is a test universe, not a survivorship-free one, and every report must say so. BEL and ADANIENT are excluded until their open items are fixed; IRCTC has the flag set for the `get_adjusted()` test but is not a Nifty 50 symbol. Expanding the universe requires the same candidate-file verification for the new symbols first.
+- **Point-in-time liquidity filter (`harness/universe.py`):** on each date a symbol is eligible only if it traded on at least 90% of the prior 60 sessions and its median daily traded value over those sessions is at least Rs 5 crore, computed only from data up to that date.
+- **Stops:** work pauses for the user's reply at each checkpoint: Phase 1 finish, Phase 2 cost rates, the Phase 4 gate, the Phase 5 table, and Phase 6 delivery.
+
+### Integrity rules (override convenience, speed and "getting it working")
+
+1. **No fake data in a real result.** Every reported number comes from `prices_raw`, `corporate_actions` and the cost table. Synthetic data only in unit-test fixtures and the Phase 4 random walks, in its own module, never written to `prices_raw` or mixed into a real backtest. A test must prove the engine refuses a series not loaded from the database.
+2. **No fake tests.** Every test asserts a specific expected value or behaviour that fails if the code is wrong. Banned: tests that only run code, `assert True`, not-None, `len > 0` when the value is knowable, comparing a function's output to itself. Numerical tests carry at least one hand-computed value in comments, asserted exactly or within a stated tolerance.
+3. **Never change a test to make it pass.** If one fails, find out whether the code or the test is wrong. If the test was wrong, report the old assertion, the new one and the reason. No loosening, deleting or skipping otherwise.
+4. **No placeholders.** No hardcoded return values, silent TODO paths, default cost of zero, or try/except that swallows errors. If something cannot be computed, raise a clear error.
+5. **No redundant code.** One implementation per concept (cost model, price loader, adjustment path). Delete what is replaced. Check for unused functions and imports before each stop.
+6. **No look-ahead.** Everything reading a time series cuts it at an explicit `as_of` (sliced data, not a full series plus an index); the only exception is `get_adjusted()`, governed by the price-basis rule. Signals on day t fill at day t+1 open. Support, resistance and pivots are usable only from their confirmation day. A missing bar means the stock did not trade: never forward-fill, and no order fills that day.
+7. **No tuning after seeing test results.** Parameters and train/test windows are fixed before any backtest. A failed strategy is reported, never rescued by changing parameters, thresholds, filters, costs or dates.
+8. **Report honestly.** Gross and net side by side. A failed strategy is never "promising". A result that looks too good (net Sharpe above 2, or win rate above 70% with average win above average loss) is a bug until proven otherwise; look for look-ahead first.
+
+Efficiency: load each symbol's adjusted history once per run and backtest from memory, never querying the database in the per-bar loop. No caching or parallelism unless a full run exceeds 15 minutes, and tell the user first.
+
+At every stop: run the full suite and report the count, remove unused code, confirm `prices_raw` row counts per series changed only by legitimate ingest, commit, and list any test whose assertion changed and why.
+
 ## Non-goals — do not build these
 
 - **No LLM or agent generating buy/sell signals.** Output is nondeterministic (unbackestable) and the model has memorised historical prices (look-ahead bias baked into weights). There is no validation path. All signal logic must be deterministic Python.
@@ -103,12 +127,16 @@ shares_outstanding (
 
 ### Jobs
 
-- Prices: nightly, after market close.
-- Metadata + shares outstanding: weekly.
+None of these is scheduled yet: `data/backfill.py` and `data/ingest_symbols.py` are run by hand. The nightly job is built in Phase 6.
+
+- Prices: nightly, after the evening IST bhavcopy publication.
+- Metadata: weekly. Shares outstanding has no ingest (see open items), so market cap cannot be computed yet.
 - Market cap is computed (`shares × close`), not stored as a static field.
 
 ### Done when
 `get_adjusted()` returns correct values across three known corporate actions verified by hand against public records, and delisted symbols are present with full history.
+
+**Checked 2026-11-04.** Actions: RELIANCE 2024-10-28, HDFCBANK 2025-08-26, IRCTC 2021-10-28 (announcements confirmed by hand). Delisted symbols, spot-checked against public reports; each has a bar on every session between its first and last date, and its first bar is the 2015-01-01 start of the backfill: HDFC to 2023-07-12 (merged into HDFC Bank, record date 2023-07-13), DHFL to 2021-06-11 (suspended from 2021-06-14), JETAIRWAYS to 2024-11-07 (EQ, then BE from 2019-06-28, then BZ from 2019-09-24; suspended from 2024-11-08). This is a sample of three, not a check of every delisted symbol. Delisted symbols have no name or ISIN in `symbols`, because those come only from the current equity list.
 
 ### Data source gotchas (verified, not assumed)
 
@@ -129,7 +157,7 @@ shares_outstanding (
 - **ETFs are in `symbols` and `prices_raw` but untagged.** Bhavcopy's EQ series includes ETFs (BANKBEES, GOLDBEES, LIQUIDBEES, ...) — about 350 of them as of the 2015–2026-10 backfill — and they are indistinguishable from operating companies in the schema. Phase 2 must define the backtest universe so ETFs are excluded (or tagged via a new column then); until it does, any universe built from all symbols includes them.
 - **Renames look like delistings.** A symbol change ends the old symbol's history and starts a new one, so it appears as one delisting plus one new listing. The ~850 inactive symbols with no recent bar are therefore an *upper bound* on true delistings; the count of renames hasn't been measured. Resolving them would need an ISIN-based match (the old-format bhavcopy carries ISIN; the new format does not). Until then, a rename is a survivorship-bias source in both directions.
 - **EQ, BE and BZ are ingested; SM and everything else are not (resolved 2026-11-03).** Before this, only EQ was kept, so a stock moved from EQ to BE stopped having bars and looked delisted: 168 of the 284 listed symbols with no bar in the last 5 sessions were BE/BZ. After the full re-ingest (every bar carries its `series`), only 4 listed symbols lack a bar in the window, two of them listed on 2026-11-03 itself. The table holds 4,980,029 EQ, 456,395 BE and 67,825 BZ rows; no symbol ever appeared in two series on one date. BE/BZ names skew toward distressed companies, so Phase 2 should filter by `series` deliberately rather than by default.
-- **A missing bhavcopy for the most recent date means "not yet published", not "holiday".** NSE publishes the day's file in the evening IST. The nightly price job must run after publication, and today's date must never be recorded as a non-trading day (a re-run simply retries it, since non-trading days leave no row). Observed: a backfill run on 2026-11-03 morning logged that date as `non_trading_day`.
+- **A missing bhavcopy for the most recent date means "not yet published", not "holiday".** NSE publishes the day's file in the evening IST. The nightly price job must run after publication, and today's date must never be recorded as a non-trading day. `ingest_bhavcopy_for_date` returns `not_yet_published` for a date on or after today (IST) with no matching file, and neither status writes a row, so a later run retries it.
 - **Weekend sessions exist, are in `prices_raw`, and are listed in `special_sessions`; the harness must decide explicitly whether to include them.** NSE holds special Saturday/Sunday sessions (budget day, Muhurat, DR drills). `backfill` attempts every calendar day and relies on the file-date check to reject weekends without a session (counted as `weekend_no_session`, not logged per date). 11 were found from 2015-01-01 to 2026-11-03: 2015-02-28, 2016-10-30, 2019-10-27, 2020-02-01, 2020-11-14, 2023-11-12, 2024-01-20, 2024-03-02, 2024-05-18, 2025-02-01, 2026-02-01. They are recorded in `special_sessions (date, reason, reason_verified)` without changing the `prices_raw` primary key. The table also holds the seven weekday Muhurat sessions (2015-11-11, 2017-10-19, 2018-11-07, 2021-11-04, 2022-10-24, 2024-11-01, 2025-10-21), whose bars are the only session of that day, and two weekday `outage` days where an NSE technical failure halted trading for part of the session: 2017-07-10 (technical glitch) and 2021-02-24 (connectivity outage, halted midday; the session was extended to make up the lost hours). Outage days are full-length calendar days with abnormally low volume (ratios 0.31 and 0.56), so a harness treating them as ordinary will see an artificial volume dip and a possible gap or stale close. The `reason` labels (budget, muhurat, dr_drill, dr_full_session, outage) are inferred from the calendar, not read from an NSE circular, so every `reason_verified` is false. Volume evidence, total EQ volume against the median of the 5 prior sessions: the weekday Muhurat sessions run 0.20 to 0.29, the DR drills on 2024-03-02 and 2024-05-18 run 0.15 and 0.22 (short sessions), and 2024-01-20 runs 0.80 (`dr_full_session`, normal hours, treat as a regular day). Muhurat and `dr_drill` sessions are short, so a harness that treats them as full days will see odd volume and gaps. Any weekend session found later is inserted as `unlabelled`. Weekday-only checksums (`EXTRACT(isodow FROM date) < 6`) are the stable way to compare against pre-weekend data.
 
 - **SM (SME-platform) series is excluded from ingest — decide in Phase 2 whether SME-platform symbols belong in the tradable universe.** SM is the largest series after BE (~125 rows/day in a 50-date sample), and SME listings are thin and illiquid, so excluding them is the conservative default. But it carries the same survivorship question as BE/BZ did: SME names that delist or migrate to the main board vanish from the data. Not ingested until Phase 2 defines the universe rules. Other series (ST, GB, GS, N*, ...) are bonds, notes or other instruments and stay out.
@@ -165,7 +193,13 @@ class Strategy(Protocol):
 - Configurable universe, date range, position sizing, max concurrent positions.
 
 ### Fill assumptions
-Cross the spread on every fill. Do not fill at last-traded or mid price. Model slippage as a function of the bar's volume relative to position size; be more pessimistic outside the top 200 by market cap.
+Fills are worse than the bar's open by 0.1% per side, for this large-cap universe. One configurable number, used everywhere. Do not fill at last-traded or mid price.
+
+### Position sizing and windows (fixed before any backtest)
+- Equal weight, max 10 concurrent positions, starting capital Rs 5 lakh. No leverage, no shorting. Delivery trades only.
+- Walk-forward: train on 3 years, test on the following 1 year, step 1 year, starting 2015. Reported results come only from test windows.
+- Final holdout: 2025-11-01 to the latest date stays untouched until Phase 5's final run. No backtest may read it before then, enforced in code.
+- Required tests: a strategy reading tomorrow's bar raises; a hand-computed round trip matches the cost model to the paisa; buy-and-hold of one symbol over a known period matches a hand-computed return; no fill on a no-bar day.
 
 ### Cost model
 
@@ -252,11 +286,20 @@ The comparison is written up with numbers, and the result is stated plainly eith
 
 ## Phase 5 — Strategy library
 
-Encode canonical TA setups as deterministic rules against the Phase 3 features. Target ~40: breakout above resistance, bounce off support, trendline break, range compression, moving-average crossovers, RSI extremes, volume-confirmed breakouts, and so on.
+Encode these 6 setups as deterministic rules. Parameters are fixed here and are not to change after results:
+
+1. **Support bounce:** close within 0.5 ATR above a support level with at least 3 touches, then a higher close next day. Exit at nearest resistance, stop 1 ATR below support, max 20 sessions.
+2. **Resistance breakout:** close above a resistance level with at least 3 touches, volume above 1.5x its 20-day median. Exit trailing stop 2 ATR, max 40 sessions.
+3. **Trendline break:** close above a descending trendline spanning at least 40 sessions with at least 3 touches. Exit trailing stop 2 ATR, max 40 sessions.
+4. **Moving average crossover:** 50-day crosses above 200-day. Exit on cross back below.
+5. **Range breakout:** 20-day range narrower than its 120-day median range, then close above the 20-day high. Exit trailing stop 2 ATR, max 30 sessions.
+6. **RSI(14) mean reversion:** RSI below 30 while close is above the 200-day average. Exit when RSI above 50 or after 10 sessions.
+
+Baselines in the same table: buy-and-hold equal-weight universe, and a random-entry strategy with the same holding periods.
 
 Each strategy is a separate module with explicit parameters and a docstring stating the source of the rule.
 
-Run all through the harness with walk-forward evaluation. Produce a single comparison table: strategy × gross return × net return × drawdown × trade count.
+Run all through the harness with walk-forward evaluation. Report per strategy across test windows: trades, win rate, average win and loss, gross and net CAGR, max drawdown, Sharpe, exposure, and results split by market regime (trending vs sideways, using a fixed ADX rule decided before running). Then run the final holdout once, for all six, and report it separately. A strategy passes only if net returns beat both baselines in test windows and the holdout does not contradict it.
 
 **Expect most to show no edge after costs.** That is the normal result and is a valid finding, not a failure. Do not tune parameters until something looks profitable — that is overfitting and the walk-forward split exists to catch it.
 

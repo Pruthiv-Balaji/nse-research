@@ -3,6 +3,7 @@
 import argparse
 import logging
 import time
+import zipfile
 from collections import Counter
 from datetime import date, timedelta
 
@@ -23,6 +24,9 @@ _BACKOFF_SECONDS = 5.0
 # attempts, to outlast a longer outage than the main pass can.
 _SECOND_PASS_ATTEMPTS = 3
 _SECOND_PASS_WAIT_SECONDS = 300.0
+# Network failures (requests' exceptions are OSErrors) and truncated downloads.
+# Anything else is a bug or a bad file: it stops the run rather than being retried.
+_RETRYABLE = (OSError, zipfile.BadZipFile)
 
 log = logging.getLogger(__name__)
 
@@ -132,14 +136,17 @@ def backfill(
             try:
                 result = ingest(dt)
                 break
-            except Exception as exc:
-                if attempt == max_attempts or isinstance(exc, SeriesCollisionError):
+            except SeriesCollisionError as exc:  # deterministic; retrying cannot help
+                counts["error"] += 1
+                failed.append(dt)
+                collided.add(dt)
+                log.error("%s FAILED after %d attempt(s): %r", dt, attempt, exc)
+                break
+            except _RETRYABLE as exc:
+                if attempt == max_attempts:
                     counts["error"] += 1
                     failed.append(dt)
-                    if isinstance(exc, SeriesCollisionError):
-                        collided.add(dt)
                     log.error("%s FAILED after %d attempt(s): %r", dt, attempt, exc)
-                    break  # a collision is deterministic; retrying cannot help
                 else:
                     log.warning("%s attempt %d/%d failed: %r", dt, attempt, max_attempts, exc)
                     sleep(backoff * 2 ** (attempt - 1))
@@ -154,7 +161,10 @@ def backfill(
             sleep(second_pass_wait)
             try:
                 result = ingest(dt)
-            except Exception as exc:
+            except SeriesCollisionError as exc:
+                log.error("%s FAILED in second pass: %r", dt, exc)
+                break
+            except _RETRYABLE as exc:
                 log.warning("%s second-pass attempt %d/%d failed: %r", dt, attempt, second_pass_attempts, exc)
                 continue
             failed.remove(dt)
@@ -187,7 +197,7 @@ def main() -> None:
         total_rows, total_days = cur.fetchone()
 
     log.info("--- summary ---")
-    for key in ("inserted", "already_present", "non_trading_day", "weekend_no_session", "weekend_sessions", "error", "rows"):
+    for key in ("inserted", "already_present", "non_trading_day", "not_yet_published", "weekend_no_session", "weekend_sessions", "error", "rows"):
         log.info("%s: %d", key, counts[key])
     log.info("failed after retries: %s", [d.isoformat() for d in failed] or "none")
     log.info("prices_raw total: %d rows across %d trading days", total_rows, total_days)

@@ -1,4 +1,7 @@
+import zipfile
 from datetime import date
+
+import pytest
 
 from data.backfill import backfill, record_weekend_session
 from data.ingest_prices import IngestResult, SeriesCollisionError
@@ -105,6 +108,71 @@ def test_series_collision_is_not_retried_and_is_reported():
     counts, failed = _run(ingest)
     assert calls.count(date(2024, 8, 14)) == 1  # deterministic: retrying cannot help
     assert failed == [date(2024, 8, 14)]
+
+
+def test_a_programming_error_stops_the_run_instead_of_being_retried():
+    calls = []
+
+    def ingest(dt):
+        calls.append(dt)
+        raise TypeError("a bug, not a network failure")
+
+    with pytest.raises(TypeError, match="a bug"):
+        _run(ingest)
+    assert calls == [date(2024, 8, 12)]  # one call: no retry, no next date
+
+
+def test_an_unrecognised_file_stops_the_run_instead_of_being_retried():
+    calls = []
+
+    def ingest(dt):
+        calls.append(dt)
+        raise ValueError("unrecognised bhavcopy date")
+
+    with pytest.raises(ValueError, match="unrecognised"):
+        _run(ingest)
+    assert len(calls) == 1
+
+
+def test_truncated_download_is_retried():
+    calls = []
+
+    def ingest(dt):
+        calls.append(dt)
+        if len(calls) == 1:
+            raise zipfile.BadZipFile("truncated")
+        return IngestResult(status="inserted", rows=10)
+
+    counts, failed = _run(ingest, end=date(2024, 8, 12))
+    assert calls == [date(2024, 8, 12), date(2024, 8, 12)]
+    assert failed == [] and counts["inserted"] == 1
+
+
+def test_collision_found_in_the_second_pass_stays_failed_and_stops_retrying():
+    calls = []
+
+    def ingest(dt):
+        calls.append(dt)
+        if dt != date(2024, 8, 14):
+            return IngestResult(status="inserted", rows=10)
+        if calls.count(dt) <= 2:
+            raise ConnectionError("outage")
+        raise SeriesCollisionError("ABC in EQ and BE")
+
+    counts, failed, sleeps = _run_with_sleeps(ingest, second_pass_attempts=3, second_pass_wait=300)
+    assert failed == [date(2024, 8, 14)]
+    assert calls.count(date(2024, 8, 14)) == 3  # 2 main-pass attempts + 1 second-pass attempt
+    assert sleeps.count(300) == 1
+
+
+def test_not_yet_published_is_counted_apart_from_non_trading_days():
+    def ingest(dt):
+        return IngestResult(status="not_yet_published")
+
+    counts, failed = _run(ingest, start=date(2024, 8, 12), end=date(2024, 8, 12))
+    assert counts["not_yet_published"] == 1
+    assert counts["non_trading_day"] == 0
+    assert failed == []
 
 
 def test_weekends_are_attempted_and_a_miss_is_counted_separately():

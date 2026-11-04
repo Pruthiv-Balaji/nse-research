@@ -133,8 +133,9 @@ def test_rerun_is_a_noop_and_a_changed_factor_is_refused(db_conn, tmp_path):
     _symbol(db_conn, "ZTESTA")
     rows = read_candidates(_csv(tmp_path, [_row("ZTESTA")]))
     assert ingest(rows, db_conn, _TODAY)["inserted"] == 1
-    again = ingest(rows, db_conn, _TODAY)
+    again = ingest(rows, db_conn, date(2099, 7, 1))
     assert again["inserted"] == 0 and again["unchanged"] == 1
+    assert _checked(db_conn, "ZTESTA") == _TODAY  # still the first date, not the re-run's
     changed = read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="3")]))
     with pytest.raises(ValueError, match="already holds"):
         ingest(changed, db_conn, _TODAY)
@@ -144,8 +145,12 @@ def test_unsupported_or_incomplete_confirmed_rows_raise(db_conn, tmp_path):
     _symbol(db_conn, "ZTESTA")
     with pytest.raises(ValueError, match="unsupported action_type"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", action="dividend")])), db_conn, _TODAY)
-    with pytest.raises(ValueError, match="ratio_from/ratio_to"):
+    with pytest.raises(ValueError, match="numeric ratio_from/ratio_to"):
         ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="")])), db_conn, _TODAY)
+    with pytest.raises(ValueError, match="positive ratio_from/ratio_to"):
+        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="0")])), db_conn, _TODAY)
+    with pytest.raises(ValueError, match="positive ratio_from/ratio_to"):
+        ingest(read_candidates(_csv(tmp_path, [_row("ZTESTA", ratio_to="Infinity")])), db_conn, _TODAY)
 
 
 def test_confirmed_row_without_an_ex_date_bar_raises(db_conn, tmp_path):
