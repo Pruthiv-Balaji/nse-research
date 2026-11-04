@@ -22,8 +22,7 @@ FLAG_TOLERANCE = 0.10
 _KNOWN_GAPS = {
     "ADANIENT": "renewable-energy spin-off, ex-date 2018-04-05, not in the candidate list; "
     "also demergers and an unexplained 2017-04-26 drop",
-    "BHARTIARTL": "rights issues in 2019 and 2021 are not entered",
-    "TATACONSUM": "2024-07-26 rights issue awaits approval",
+    "BHARTIARTL": "2019-04-23 rights issue has no NSE factor to check against, so neither issue is entered",
     "TMPV": "bars only from 2025-10-24, too little history",
 }
 
