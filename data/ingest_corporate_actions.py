@@ -16,13 +16,14 @@ from data.db import get_connection
 FLAG_TOLERANCE = 0.10
 
 # Symbols that must never be marked as covered even if every candidate row is
-# resolved, because a confirmed action is known to be absent from the candidate
-# list (it only caught one-session drops below 0.8, so small bonuses and
-# spin-offs are missing).
+# resolved, because their history cannot be adjusted correctly yet.
 _KNOWN_GAPS = {
-    "BEL": "1:10 bonus, ex-date 2017-09-28 (factor 10/11), not in the candidate list",
     "ADANIENT": "renewable-energy spin-off, ex-date 2018-04-05, not in the candidate list; "
     "also demergers and an unexplained 2017-04-26 drop",
+    "BHARTIARTL": "rights issues in 2019 and 2021; rights need an adjustment the system does not support yet",
+    "TATACONSUM": "symbol rename; history split across symbols",
+    "ETERNAL": "symbol rename; history split across symbols",
+    "TMPV": "demerger; history split across symbols",
 }
 
 

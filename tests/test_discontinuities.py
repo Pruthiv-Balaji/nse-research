@@ -81,6 +81,15 @@ def test_series_change_does_not_hide_the_prior_close(db_conn):
     assert row["close"] == 50 and row["ratio"] == pytest.approx(0.5)
 
 
+def test_tighter_thresholds_catch_a_small_bonus_the_defaults_miss(db_conn):
+    # A 1:10 bonus: 110 -> 100 is a ratio of 10/11 = 0.909, inside the default 0.8 band.
+    _bars(db_conn, [(date(2099, 1, 5), 110, 10), (date(2099, 1, 6), 100, 10)])
+    assert find_discontinuities(_ASOF, symbols=[_SYM], conn=db_conn).empty
+    df = find_discontinuities(_ASOF, symbols=[_SYM], low=0.95, high=1.10, conn=db_conn)
+    assert list(df["date"]) == [date(2099, 1, 6)]
+    assert df.iloc[0]["ratio"] == pytest.approx(10 / 11, abs=1e-9)
+
+
 def test_candidate_file_round_trips_into_the_corporate_actions_reader(db_conn, tmp_path):
     _flat_then(db_conn, date(2099, 1, 11), 50, last_volume=300)
     path = tmp_path / "candidates.csv"

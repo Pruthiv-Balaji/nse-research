@@ -111,7 +111,7 @@ def test_prior_close_for_the_observed_ratio_is_the_last_traded_session(db_conn, 
 
 
 def test_checked_at_is_set_only_for_symbols_whose_rows_are_all_resolved(db_conn, tmp_path):
-    for s in ("ZTESTA", "ZTESTB", "ZTESTC", "ZTESTD", "ZTESTE", "BEL"):
+    for s in ("ZTESTA", "ZTESTB", "ZTESTC", "ZTESTD", "ZTESTE", "ADANIENT"):
         _symbol(db_conn, s)
     rows = read_candidates(_csv(tmp_path, [
         _row("ZTESTA"),                                      # confirmed only
@@ -119,16 +119,27 @@ def test_checked_at_is_set_only_for_symbols_whose_rows_are_all_resolved(db_conn,
         _row("ZTESTC"), _row("ZTESTC", confirmed="n", ex=_PRIOR),  # confirmed + explained non-action
         _row("ZTESTD", confirmed="n"),                        # nothing confirmed at all
         _row("ZTESTE"), _row("ZTESTE", action="demerger", ratio_from="", ratio_to="", ex=_PRIOR),
-        _row("BEL"),                                          # known gap: never fully covered
+        _row("ADANIENT"),                                     # known gap: never fully covered
     ]))
     result = ingest(rows, db_conn, _TODAY)
     assert _checked(db_conn, "ZTESTA") == _TODAY
     assert _checked(db_conn, "ZTESTC") == _TODAY
-    for s in ("ZTESTB", "ZTESTD", "ZTESTE", "BEL"):
+    for s in ("ZTESTB", "ZTESTD", "ZTESTE", "ADANIENT"):
         assert _checked(db_conn, s) is None
     assert result["covered"] == ["ZTESTA", "ZTESTC"]
-    assert list(result["known_gaps"]) == ["BEL"]
-    assert "2017-09-28" in result["known_gaps"]["BEL"]
+    assert list(result["known_gaps"]) == ["ADANIENT"]
+    assert "2018-04-05" in result["known_gaps"]["ADANIENT"]
+
+
+def test_a_small_confirmed_bonus_uses_its_entered_factor_and_marks_the_symbol(db_conn, tmp_path):
+    # BEL 2017-09-28, a 1:10 bonus. By hand: factor 10/11; 176.85 x 10/11 = 160.7727.
+    _symbol(db_conn, "BEL", prior_close=176.85, ex_close=163.55)
+    result = ingest(read_candidates(_csv(tmp_path, [_row("BEL", ratio_from="10", ratio_to="11")])), db_conn, _TODAY)
+    assert result["items"][0]["announced"] == pytest.approx(10 / 11, abs=1e-9)
+    assert result["items"][0]["flagged"] is False  # 163.55 / 176.85 = 0.9248, +1.7% from 0.9091
+    assert _checked(db_conn, "BEL") == _TODAY
+    df = get_adjusted("BEL", _PRIOR, _EX, conn=db_conn)
+    assert df.loc[0, "adj_close"] == pytest.approx(160.7727, abs=0.001)
 
 
 def test_rerun_is_a_noop_and_a_changed_factor_is_refused(db_conn, tmp_path):

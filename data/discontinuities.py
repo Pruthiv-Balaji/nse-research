@@ -95,9 +95,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Write a corporate-actions candidate file for hand confirmation.")
     parser.add_argument("--as-of", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
     parser.add_argument("--out", required=True, help="CSV path, outside the repo")
+    parser.add_argument("--low", type=float, default=LOW, help="flag a close below this times the prior close")
+    parser.add_argument("--high", type=float, default=HIGH, help="flag a close above this times the prior close")
     parser.add_argument("symbols", nargs="+")
     args = parser.parse_args()
-    write_candidates(find_discontinuities(args.as_of, symbols=args.symbols), args.out)
+    write_candidates(find_discontinuities(args.as_of, args.symbols, args.low, args.high), args.out)
 
 
 if __name__ == "__main__":

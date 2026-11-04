@@ -11,7 +11,7 @@ Find out which price-and-volume strategies would have made money on large, liqui
 | Area | State |
 |---|---|
 | Prices | 5,525,617 rows, 2015-01-01 to 2026-11-02: 4,999,195 EQ, 458,350 BE, 68,072 BZ. `prices_raw` is append-only for `nse_app` |
-| Corporate actions | 37 hand-confirmed rows. `corporate_actions_checked_at` set for 24 symbols. Dividends are not adjusted, and small bonuses below the 0.8 detection threshold are missed |
+| Corporate actions | 39 hand-confirmed rows. `corporate_actions_checked_at` set for 26 symbols. Dividends are not adjusted, and small bonuses can still be missed for names only screened at the 0.8 threshold |
 | `get_adjusted()` | Checked on RELIANCE 2024-10-28, HDFCBANK 2025-08-26 and IRCTC 2021-10-28. Includes adjusted volume |
 | Delisted symbols | Spot-checked HDFC, DHFL and JETAIRWAYS against public reports; each has a bar on every session of its history |
 | Special sessions | 20 days labelled, all unverified |
@@ -19,7 +19,7 @@ Find out which price-and-volume strategies would have made money on large, liqui
 
 ## Universe
 
-Current Nifty 50 symbols with `corporate_actions_checked_at` set: 23 symbols, because IRCTC is flagged only for the test. This is a test universe, not a survivorship-free one. BEL and ADANIENT stay out until their open items are fixed.
+Current Nifty 50 symbols with `corporate_actions_checked_at` set: 25 symbols, because IRCTC is flagged only for the test. This is a test universe, not a survivorship-free one. It still favours names with a confirmed split or bonus; review of the other excluded names is in progress before Phase 2. ADANIENT, BHARTIARTL, TATACONSUM, ETERNAL and TMPV stay out for the reasons in `CLAUDE.md`, NTPC awaits two ex-dates, and 19 names await the tighter candidate review.
 
 ## What remains
 
