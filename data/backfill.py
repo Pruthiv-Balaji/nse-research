@@ -31,22 +31,6 @@ _RETRYABLE = (OSError, zipfile.BadZipFile)
 log = logging.getLogger(__name__)
 
 
-def trading_days_ingested(conn=None) -> set[date]:
-    """Dates with at least one bar in prices_raw -- i.e. the trading calendar
-    as derived from bhavcopy availability. There is no separate holiday
-    source (see CLAUDE.md Phase 1 open items).
-    """
-    owns_conn = conn is None
-    conn = conn or get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT DISTINCT date FROM prices_raw")
-            return {r[0] for r in cur.fetchall()}
-    finally:
-        if owns_conn:
-            conn.close()
-
-
 def record_weekend_session(dt: date, conn=None) -> None:
     """Note in special_sessions that NSE held a session on weekend day `dt`.
 

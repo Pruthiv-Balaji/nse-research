@@ -1,10 +1,7 @@
 """Unit tests for data/adjust.py using synthetic, hand-verified fixtures.
 
-These check the adjustment arithmetic itself, not real NSE data. Phase 1's
-done-condition ("verified by hand against public records") is a separate
-manual check to run once the bhavcopy + corporate-actions ingest (Tasks 5/6)
-have populated real symbols -- it can't be satisfied with fabricated
-"real-looking" numbers here.
+These check the adjustment arithmetic itself. The three real corporate actions
+named in Phase 1's done-condition are in tests/test_ingest_corporate_actions.py.
 """
 
 from datetime import date

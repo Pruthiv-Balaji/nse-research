@@ -126,8 +126,8 @@ def ingest_symbols(conn=None, fetch_equity_list=None, fetch_index=None, classifi
     per-date bar existence in prices_raw, never from this column. It depends
     on prices_raw being current, so run it after the nightly price ingest.
 
-    corporate_actions_checked_at is never written here -- coverage stays
-    unverified until a real corporate-actions source exists.
+    corporate_actions_checked_at is never written here; only
+    data/ingest_corporate_actions.py sets it, and a re-run here preserves it.
     """
     fetch_equity_list = fetch_equity_list or _default_fetch_equity_list
     fetch_index = fetch_index or _default_fetch_index

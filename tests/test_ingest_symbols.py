@@ -184,12 +184,21 @@ def test_listed_symbol_with_no_bars_stays_active(db_conn):
 
 
 def test_rerun_is_idempotent(db_conn):
-    first = _run(db_conn)
-    second = _run(db_conn)
-    assert first["total"] == second["total"]
-    assert first["classified"] == second["classified"]
-    assert first["active"] == second["active"]
-    assert second["unlisted_added"] == 0
+    # The fixture lists 3 symbols, 2 of them in a sectoral index, all active.
+    expected = {"listed": 3, "classified": 2, "unlisted_added": 0, "total": 3, "active": 3}
+    assert _run(db_conn) == expected
+    assert _run(db_conn) == expected
+
+
+def test_rerun_preserves_corporate_actions_checked_at(db_conn):
+    _run(db_conn)
+    with db_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE symbols SET corporate_actions_checked_at = %s WHERE symbol = 'ZTESTBANK'",
+            (date(2026, 11, 4),),
+        )
+    _run(db_conn)
+    assert _row(db_conn, "ZTESTBANK")[7] == date(2026, 11, 4)
 
 
 def test_relisted_symbol_flips_back_to_active(db_conn):
@@ -201,7 +210,7 @@ def test_relisted_symbol_flips_back_to_active(db_conn):
     assert _row(db_conn, "ZTESTBANK")[8] is True
 
 
-def test_html_error_page_is_rejected_not_parsed(db_conn, monkeypatch):
+def test_html_error_page_is_rejected_not_parsed(monkeypatch):
     # niftyindices.com answers a wrong path with HTTP 200 and an HTML page.
     # Parsing that as CSV would silently produce garbage sector rows.
     class FakeResponse:
@@ -218,7 +227,7 @@ def test_html_error_page_is_rejected_not_parsed(db_conn, monkeypatch):
         _fetch_csv("https://example.invalid/whatever.csv", attempts=2)
 
 
-def test_equity_list_parses_listing_date(db_conn):
+def test_equity_list_parses_listing_date():
     df = _parse_equity_list(_EQUITY_LIST)
     assert len(df) == 3
     assert df.iloc[1]["listing_date"] == date(1995, 5, 3)

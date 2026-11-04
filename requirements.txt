@@ -5,3 +5,5 @@ requests==2.32.3
 jugaad-data==0.29
 python-dotenv==1.0.1
 pytest==8.3.3
+ruff==0.17.3
+vulture==2.16

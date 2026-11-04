@@ -6,19 +6,32 @@ import pandas as pd
 from data.db import get_connection
 
 # "split+bonus" is one event on one ex-date carrying a single combined factor.
-_SHARE_COUNT_ACTIONS = {"split", "bonus", "split+bonus", "consolidation"}
+SHARE_COUNT_ACTIONS = {"split", "bonus", "split+bonus", "consolidation"}
+
+
+def last_close_before(conn, symbol: str, dt):
+    """The symbol's close on its last traded session before `dt`, or None if it
+    has no earlier bar. Not the previous calendar session: an illiquid stock's
+    last bar may be many sessions back."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT close FROM prices_raw WHERE symbol = %s AND date < %s ORDER BY date DESC LIMIT 1",
+            (symbol, dt),
+        )
+        row = cur.fetchone()
+    return row[0] if row else None
 
 
 def _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_close):
     """Multiplicative factor applied to every bar strictly before ex_date.
 
-    Convention: ratio_from:ratio_to is old-share-count:new-share-count for
-    split/bonus/consolidation (a 1:2 bonus is ratio_from=1, ratio_to=2; a 5:1
-    consolidation is ratio_from=5, ratio_to=1). factor = ratio_from/ratio_to
-    rescales pre-ex-date prices onto the post-ex-date share-count scale.
+    For split/bonus/split+bonus/consolidation, ratio_from/ratio_to IS the price
+    factor: 1,2 halves earlier prices (a 1:1 bonus or a 2-for-1 split), 2,3 takes
+    them to two thirds (1 new share per 2 held, announced as a "1:2 bonus"), and
+    5,1 multiplies them by 5 (a 5-into-1 consolidation).
     Dividends use the standard total-return factor (prev_close - amount) / prev_close.
     """
-    if action_type in _SHARE_COUNT_ACTIONS:
+    if action_type in SHARE_COUNT_ACTIONS:
         return float(ratio_from) / float(ratio_to)
     if action_type == "dividend":
         if prev_close is None:
@@ -60,10 +73,9 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
     this); otherwise a connection is opened and closed internally.
 
     Every row also carries `corporate_actions_checked_at` and
-    `corporate_actions_coverage_verified`, sourced from `symbols`. Coverage
-    is currently unverified for every symbol (bulk corporate-actions
-    ingest is deferred -- see CLAUDE.md Phase 1 open items), so callers
-    must not treat an empty `corporate_actions` table as proof a symbol
+    `corporate_actions_coverage_verified`, sourced from `symbols`. Coverage is
+    unverified for most symbols (see CLAUDE.md Phase 1 open items), so callers
+    must not treat a symbol with no rows in `corporate_actions` as proof it
     never split or paid a dividend.
     """
     owns_conn = conn is None
@@ -93,11 +105,11 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
             )
             action_rows = cur.fetchall()
 
-            cur.execute(
-                "SELECT date, close FROM prices_raw WHERE symbol = %s ORDER BY date",
-                (symbol,),
-            )
-            all_closes = cur.fetchall()
+            dividend_prior_close = {
+                ex_date: last_close_before(conn, symbol, ex_date)
+                for ex_date, action_type, *_ in action_rows
+                if action_type == "dividend"
+            }
 
             cur.execute(
                 "SELECT corporate_actions_checked_at FROM symbols WHERE symbol = %s",
@@ -126,21 +138,17 @@ def get_adjusted(symbol: str, start, end, conn=None) -> pd.DataFrame:
         prices["adj_factor"] = 1.0
         share_factor = 1.0
     else:
-        close_by_date = {d: float(c) for d, c in all_closes}
-        dates_sorted = sorted(close_by_date)
-
-        def prev_close(ex_date):
-            idx = np.searchsorted(dates_sorted, ex_date)
-            return close_by_date[dates_sorted[idx - 1]] if idx > 0 else None
-
         ex_dates = []
         factors = []
         share_factors = []
         for ex_date, action_type, ratio_from, ratio_to, dividend_amount in action_rows:
-            factor = _action_factor(action_type, ratio_from, ratio_to, dividend_amount, prev_close(ex_date))
+            prior = dividend_prior_close.get(ex_date) if action_type == "dividend" else None
+            factor = _action_factor(
+                action_type, ratio_from, ratio_to, dividend_amount, float(prior) if prior is not None else None
+            )
             ex_dates.append(ex_date)
             factors.append(factor)
-            share_factors.append(factor if action_type in _SHARE_COUNT_ACTIONS else 1.0)
+            share_factors.append(factor if action_type in SHARE_COUNT_ACTIONS else 1.0)
 
         bar_dates = prices["date"].to_numpy()
         prices["adj_factor"] = _cumulative_factor(bar_dates, ex_dates, factors)

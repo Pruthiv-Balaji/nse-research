@@ -5,6 +5,7 @@ import csv
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from data.adjust import SHARE_COUNT_ACTIONS, last_close_before
 from data.db import get_connection
 
 # ratio_from/ratio_to is the PRICE adjustment factor, as entered by hand from the
@@ -12,7 +13,6 @@ from data.db import get_connection
 # 2,3 by 2/3. "split+bonus" is one combined event on one ex-date carrying the
 # single combined factor. The observed price ratio is only a cross-check and the
 # candidate file's nearest_clean_fraction column is ignored entirely.
-_SHARE_COUNT_TYPES = {"split", "bonus", "split+bonus", "consolidation"}
 FLAG_TOLERANCE = 0.10
 
 # Symbols that must never be marked as covered even if every candidate row is
@@ -50,7 +50,7 @@ def review(rows: list[dict], conn) -> list[dict]:
     for r in rows:
         if not _confirmed(r) or r["action_type"] == "demerger":
             continue
-        if r["action_type"] not in _SHARE_COUNT_TYPES:
+        if r["action_type"] not in SHARE_COUNT_ACTIONS:
             raise ValueError(f"{r['symbol']} {r['date']}: unsupported action_type {r['action_type']!r}")
         try:
             ratio_from, ratio_to = Decimal(r["ratio_from"]), Decimal(r["ratio_to"])
@@ -60,19 +60,13 @@ def review(rows: list[dict], conn) -> list[dict]:
             raise ValueError(f"{r['symbol']} {r['date']}: confirmed row needs positive ratio_from/ratio_to")
         ex_date = date.fromisoformat(r["date"])
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT close, (SELECT close FROM prices_raw p WHERE p.symbol = e.symbol AND p.date < e.date
-                               ORDER BY p.date DESC LIMIT 1)
-                FROM prices_raw e WHERE e.symbol = %s AND e.date = %s
-                """,
-                (r["symbol"], ex_date),
-            )
+            cur.execute("SELECT close FROM prices_raw WHERE symbol = %s AND date = %s", (r["symbol"], ex_date))
             bar = cur.fetchone()
-        if bar is None or bar[1] is None:
+        prior_close = last_close_before(conn, r["symbol"], ex_date)
+        if bar is None or prior_close is None:
             raise ValueError(f"{r['symbol']} {ex_date}: no bar on the ex-date or none before it")
         announced = float(ratio_from / ratio_to)
-        observed = float(bar[0] / bar[1])
+        observed = float(bar[0] / prior_close)
         deviation = observed / announced - 1
         items.append({
             "symbol": r["symbol"], "ex_date": ex_date, "action_type": r["action_type"],
@@ -135,9 +129,15 @@ def ingest(rows: list[dict], conn, checked_at: date) -> dict:
                WHERE symbol = ANY(%s) AND corporate_actions_checked_at IS NULL""",
             (checked_at, covered),
         )
-    return {"inserted": inserted, "unchanged": unchanged, "covered": covered,
-            "not_covered": sorted(symbols - set(covered)), "demergers": sorted(
-                (r["symbol"], r["date"]) for r in rows if _confirmed(r) and r["action_type"] == "demerger")}
+    return {
+        "items": items,
+        "inserted": inserted,
+        "unchanged": unchanged,
+        "covered": covered,
+        "not_covered": sorted(symbols - set(covered)),
+        "demergers": sorted((r["symbol"], r["date"]) for r in rows if _confirmed(r) and r["action_type"] == "demerger"),
+        "known_gaps": {s: reason for s, reason in _KNOWN_GAPS.items() if s in symbols},
+    }
 
 
 def _print_review(items: list[dict]) -> None:
@@ -146,6 +146,8 @@ def _print_review(items: list[dict]) -> None:
         print(f"{it['symbol']:<11}{it['ex_date']!s:<12}{it['action_type']:<12}"
               f"{it['ratio_from']}:{it['ratio_to']:<7}{it['announced']:>10.4f}{it['observed']:>10.4f}"
               f"{it['deviation']:>+8.1%}  {'FLAG' if it['flagged'] else ''}")
+    print(f"\n{len(items)} confirmed rows with a factor; {sum(i['flagged'] for i in items)} flagged "
+          f"(more than {FLAG_TOLERANCE:.0%} apart)")
 
 
 def main() -> None:
@@ -157,16 +159,16 @@ def main() -> None:
     rows = read_candidates(args.csv_path)
     conn = get_connection()
     try:
-        items = review(rows, conn)
-        _print_review(items)
-        print(f"\n{len(items)} confirmed rows with a factor; {sum(i['flagged'] for i in items)} flagged "
-              f"(more than {FLAG_TOLERANCE:.0%} apart)")
         if not args.apply:
+            _print_review(review(rows, conn))
             print("report only; re-run with --apply to ingest")
             return
         result = ingest(rows, conn, date.today())
         conn.commit()
-        print(result)
+        _print_review(result["items"])
+        for symbol, reason in result["known_gaps"].items():
+            print(f"not marked covered: {symbol}: {reason}")
+        print({k: v for k, v in result.items() if k not in ("items", "known_gaps")})
     finally:
         conn.close()
 

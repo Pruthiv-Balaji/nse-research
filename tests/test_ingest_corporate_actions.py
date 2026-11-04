@@ -127,6 +127,8 @@ def test_checked_at_is_set_only_for_symbols_whose_rows_are_all_resolved(db_conn,
     for s in ("ZTESTB", "ZTESTD", "ZTESTE", "BEL"):
         assert _checked(db_conn, s) is None
     assert result["covered"] == ["ZTESTA", "ZTESTC"]
+    assert list(result["known_gaps"]) == ["BEL"]
+    assert "2017-09-28" in result["known_gaps"]["BEL"]
 
 
 def test_rerun_is_a_noop_and_a_changed_factor_is_refused(db_conn, tmp_path):

@@ -164,8 +164,7 @@ def ingest_bhavcopy_for_date(dt: date, conn=None, fetch=None, today: date | None
 
     Returns "non_trading_day" (not an error) when NSE has no bhavcopy for
     `dt` -- the trading calendar is derived from bhavcopy availability itself,
-    not a separate holiday source (see CLAUDE.md Phase 1 open items: the
-    holiday-master API sits behind the same Akamai wall as corporate actions).
+    not a separate holiday source (see the trading-calendar note in CLAUDE.md).
     "Availability" means the file NSE returns actually carries `dt` inside it:
     a holiday request comes back 200 with the *previous* session's file, so
     the internal date is checked and a mismatch counts as a non-trading day.

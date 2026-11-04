@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import argparse
 import math
+from datetime import date
 from fractions import Fraction
 
 import pandas as pd
@@ -80,9 +82,23 @@ def find_discontinuities(
     return df
 
 
-def flagged_symbols(as_of, symbols=None, low: float = LOW, high: float = HIGH, conn=None) -> set[str]:
-    """Symbols with at least one discontinuity on or before `as_of`: the
-    exclusion flag. Conservative -- crashes and demergers are flagged too.
-    Corporate-action coverage is unverified for every symbol, so a flagged
-    symbol's raw series should be kept out of Phase 5 runs."""
-    return set(find_discontinuities(as_of, symbols, low, high, conn)["symbol"])
+def write_candidates(df: pd.DataFrame, path) -> None:
+    """Write discontinuities as a candidate file for hand confirmation, with the
+    empty columns data/ingest_corporate_actions.py reads back."""
+    out = df.copy()
+    for col in ("action_type", "ratio_from", "ratio_to", "source_url", "confirmed", "note"):
+        out[col] = ""
+    out.to_csv(path, index=False, float_format="%.4f")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Write a corporate-actions candidate file for hand confirmation.")
+    parser.add_argument("--as-of", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
+    parser.add_argument("--out", required=True, help="CSV path, outside the repo")
+    parser.add_argument("symbols", nargs="+")
+    args = parser.parse_args()
+    write_candidates(find_discontinuities(args.as_of, symbols=args.symbols), args.out)
+
+
+if __name__ == "__main__":
+    main()
