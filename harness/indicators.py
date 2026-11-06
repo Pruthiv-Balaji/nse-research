@@ -15,6 +15,14 @@ def n_session_return(closes: pd.Series, n: int, as_of) -> float:
     return float(window.iloc[-1] / window.iloc[-1 - n] - 1)
 
 
+def sma(closes: pd.Series, n: int, as_of) -> float:
+    """Simple average of the last `n` closes ending at `as_of`."""
+    window = closes.loc[:as_of]
+    if len(window) < n:
+        raise ValueError(f"{n}-session average as of {as_of} needs {n} bars, have {len(window)}")
+    return float(window.iloc[-n:].mean())
+
+
 def rsi(closes: pd.Series, as_of, period: int = 14) -> float:
     """Wilder's RSI at `as_of`: seeded with a simple mean of the first `period`
     changes, then avg = (avg x (period - 1) + latest) / period."""

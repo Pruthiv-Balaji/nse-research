@@ -27,7 +27,11 @@ def compute_metrics(result) -> dict:
     years = (equity.index[-1] - equity.index[0]).days / _DAYS_PER_YEAR
     wins = [t.net_pnl for t in result.trades if t.net_pnl > 0]
     losses = [t.net_pnl for t in result.trades if t.net_pnl <= 0]
-    traded = sum(t.entry_value + t.exit_value for t in result.trades)
+    if hasattr(result, "window_turnover"):
+        # Rupee trades restart with each window's capital, so turnover is measured per window.
+        turnover = float(np.average(result.window_turnover, weights=result.window_sessions))
+    else:
+        turnover = sum(t.entry_value + t.exit_value for t in result.trades) / net.mean() / years
     return {
         "trades": len(result.trades),
         "win_rate": len(wins) / len(result.trades) if result.trades else None,
@@ -41,5 +45,5 @@ def compute_metrics(result) -> dict:
         "gross_sharpe": _sharpe(gross),
         "net_sharpe": _sharpe(net),
         "exposure": float((equity["invested"] > 0).mean()),
-        "turnover": traded / net.mean() / years,
+        "turnover": turnover,
     }

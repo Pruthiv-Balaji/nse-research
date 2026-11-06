@@ -362,6 +362,27 @@ Baselines in the same table: buy-and-hold equal-weight universe, and a random-en
 
 Each strategy is a separate module with explicit parameters and a docstring stating the source of the rule.
 
+### Run decisions (fixed 2026-11-06, before any strategy or baseline has run)
+- **Reading the rules, all on adjusted bars:**
+  - Moving averages are simple averages of the close. A crossover is SMA50 above SMA200 today and at or below it on the symbol's previous bar.
+  - Range breakout: the 20-day range (highest high minus lowest low) over the 20 bars before today must be below the median of that range over the previous 120 sessions, and today's close above the highest high of those 20 bars.
+  - RSI is Wilder's RSI(14), as in `harness/indicators.py`.
+  - A trailing stop is the highest close since entry less 2 x today's ATR(14). A close below it sends a sell.
+  - A session limit counts the symbol's bars since entry, including the entry bar.
+  - Signals need a bar today. Exits fill at the next open, like entries.
+- **Same-day signals beyond the free slots** are filled in alphabetical order. The engine skips the rest and logs them.
+- **Windows:** each test window starts fresh with Rs 5 lakh, 10 positions and a new strategy, and force-closes at its end. Indicators may read history from before the window. Window returns are chained for CAGR, drawdown and Sharpe. Turnover is the session-weighted mean across windows.
+- **Buy-and-hold baseline:** each window, buys each symbol eligible on its first session, equally weighted across that count. It uses Rs 5 crore, so whole-share rounding doesn't leave high-priced stocks out; results are compared in percent only. It pays the same costs and is sold at each window's end.
+- **Random-entry baseline, one per strategy:** same trade count and holding periods per window as that strategy, with each entry on a random session and a random eligible symbol, using the same engine, costs and limits. 20 runs, seed 20261106, and the median run's net CAGR is the comparison. Drawdown and Sharpe come from that same run.
+- **Regime (one rule for all):** a universe index built from the equal-weight mean of each eligible symbol's daily open, high, low and close relative to its previous close. Wilder ADX(14) of that index at or above 25 is trending, otherwise sideways. Each session's return is assigned the regime known at the previous session's close, and each trade the regime on its signal session.
+- **Verdict:**
+  - **Passes:** net CAGR above both baselines in the test windows, and the holdout does not contradict it.
+  - **Holdout contradiction:** holdout net return below both baselines' holdout net returns.
+  - **Works only in one regime:** fails overall, but its annualised net return beats both baselines in exactly one regime.
+  - **Fails:** anything else.
+- **Holdout:** runs once, from 2025-11-01 to the last stored bar, with all strategies and baselines at once. The run writes its results to a file and refuses to run again if that file exists.
+- **Reporting:** the universe is today's survivors, so every result is shown beside its same-universe baselines, never as a standalone absolute return.
+
 Run all through the harness with walk-forward evaluation. Report per strategy across test windows: trades, win rate, average win and loss, gross and net CAGR, max drawdown, Sharpe, exposure, and results split by market regime (trending vs sideways, using a fixed ADX rule decided before running). Then run the final holdout once, for all six, and report it separately. A strategy passes only if net returns beat both baselines in test windows and the holdout does not contradict it.
 
 **Expect most to show no edge after costs.** That is the normal result and is a valid finding, not a failure. Do not tune parameters until something looks profitable — that is overfitting and the walk-forward split exists to catch it.
