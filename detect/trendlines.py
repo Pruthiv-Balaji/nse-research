@@ -15,7 +15,7 @@ WINDOW = 252
 LOG_SCALE_ABOVE_SESSIONS = 252
 MIN_SPAN = 40
 MAX_SLOPE = 0.02  # relative price change per session
-TOUCH_TOLERANCE = 0.005  # a bar within 0.5% of the line touches it
+TOUCH_TOLERANCE = 0.005  # a run of bars within 0.5% of the line is one touch
 _COLLINEAR_TOLERANCE = 1e-9  # so rounding cannot split a straight line into segments
 
 
@@ -50,6 +50,7 @@ class Trendline:
 def _hull(x: np.ndarray, y: np.ndarray, upper: bool) -> list[int]:
     """Monotone chain over points already sorted by x. Collinear middle points are dropped."""
     sign = 1 if upper else -1
+    x, y = x.tolist(), y.tolist()  # plain floats: this loop runs once per bar per call
     chain: list[int] = []
     for i in range(len(x)):
         while len(chain) >= 2:
@@ -94,7 +95,8 @@ def find_trendlines(
                 continue
             on_line = y[a] + slope * (x[a:b + 1] - x[a])
             fitted = np.exp(on_line) if log_scale else on_line
-            touches = int(np.sum(np.abs(prices[a:b + 1] / fitted - 1) <= TOUCH_TOLERANCE))
+            near = np.abs(prices[a:b + 1] / fitted - 1) <= TOUCH_TOLERANCE
+            touches = int(near[0]) + int(np.sum(near[1:] & ~near[:-1]))  # a run of nearby bars is one touch
             lines.append(
                 Trendline(kind, int(x[a]), int(x[b]), float(prices[a]), float(prices[b]), log_scale, touches)
             )

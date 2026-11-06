@@ -175,6 +175,17 @@ def test_descending_resistance_line_through_three_known_tops():
     assert r.slope < 0 and r.touches == 3
 
 
+def test_consecutive_bars_near_a_line_are_one_touch():
+    # Same line as above, but bars 49, 50 and 51 all sit on it. That is one contact, so the
+    # line has 3 touches (bar 0, bars 49-51, bar 100), not 5.
+    n = 101
+    line = 110 - 0.1 * np.arange(n)
+    high = line - 5.0
+    high[[0, 49, 50, 51, 100]] = line[[0, 49, 50, 51, 100]]
+    resistance = [l for l in find_trendlines(high, high - 1, as_of=100, window=101) if l.kind == "resistance"]
+    assert [l.touches for l in resistance] == [3]
+
+
 def test_ascending_support_line_from_the_lower_hull():
     # Lows on a line rising 0.1 a session, other bars 5 above it.
     n = 101
