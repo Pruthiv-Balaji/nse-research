@@ -1,7 +1,7 @@
 """Phase 5: every strategy beside its same-universe baselines, then the holdout, once.
 
-Run with: python -m harness.phase5 test_windows OUTFILE [--with-trendline]
-          python -m harness.phase5 holdout OUTFILE [--with-trendline]
+Run with: python -m harness.phase5 test_windows OUTFILE
+          python -m harness.phase5 holdout OUTFILE
 
 The universe is today's survivors, so results are only meaningful beside the baselines.
 """
@@ -34,6 +34,11 @@ RANDOM_RUNS = 20
 BASELINE_CAPITAL = 50_000_000  # Rs 5 crore, so whole-share rounding leaves no stock out
 _TRADING_DAYS = 252
 _REGIMES = ("trending", "sideways")
+STRATEGIES = {
+    "ma_crossover": MovingAverageCrossover,
+    "range_breakout": RangeBreakout,
+    "rsi_reversion": RsiReversion,
+}
 
 
 def holding_schedule(trades, data, start: date, end: date, rng: np.random.Generator) -> dict:
@@ -83,24 +88,11 @@ def refuse_if_holdout_was_run(path) -> None:
         raise RuntimeError(f"the holdout was already run: {path} exists")
 
 
-def _strategies(with_trendline: bool) -> dict:
-    strategies = {
-        "ma_crossover": MovingAverageCrossover,
-        "range_breakout": RangeBreakout,
-        "rsi_reversion": RsiReversion,
-    }
-    if with_trendline:
-        from strategies.trendline_break import TrendlineBreak
-
-        strategies["trendline_break"] = TrendlineBreak
-    return strategies
-
-
 def _clean(metrics: dict) -> dict:
     return {k: (float(v) if isinstance(v, (float, np.floating)) else v) for k, v in metrics.items()}
 
 
-def _run_set(data, windows, with_trendline: bool, regime: pd.Series | None) -> dict:
+def _run_set(data, windows, regime: pd.Series | None) -> dict:
     def eligible_on_first_session(start):
         first = data.sessions[data.sessions >= start][0]
         return sum(bool(mask.at[first]) for mask in data.eligible.values())
@@ -112,7 +104,7 @@ def _run_set(data, windows, with_trendline: bool, regime: pd.Series | None) -> d
     if regime is not None:
         report["buy_and_hold"]["regime"] = regime_split(buy_hold.equity, buy_hold.trades, regime)
 
-    for name, factory in _strategies(with_trendline).items():
+    for name, factory in STRATEGIES.items():
         result = run_walk_forward(factory, data, windows=windows)
         entry = {"metrics": _clean(compute_metrics(result))}
         if regime is not None:
@@ -140,24 +132,24 @@ def _run_set(data, windows, with_trendline: bool, regime: pd.Series | None) -> d
     return report
 
 
-def run_test_windows(out_path: str, with_trendline: bool) -> dict:
+def run_test_windows(out_path: str) -> dict:
     data = load_market_data(UNIVERSE, date(2025, 10, 31))
     regime = market_regime(data.bars, data.sessions, data.eligible)
-    report = _run_set(data, walk_forward_windows(), with_trendline, regime)
+    report = _run_set(data, walk_forward_windows(), regime)
     report["regime_share_trending"] = float((regime == "trending").sum() / regime.notna().sum())
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, default=str)
     return report
 
 
-def run_holdout(out_path: str, with_trendline: bool) -> dict:
+def run_holdout(out_path: str) -> dict:
     refuse_if_holdout_was_run(out_path)
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT max(date) FROM prices_raw")
         last = cur.fetchone()[0]
     data = load_market_data(UNIVERSE, last, unlock_holdout=True)
     window = Window(date(2022, 11, 1), date(2025, 10, 31), HOLDOUT_START, last)
-    report = _run_set(data, [window], with_trendline, None)
+    report = _run_set(data, [window], None)
     report["last_date"] = str(last)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, default=str)
@@ -168,9 +160,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Phase 5.")
     parser.add_argument("mode", choices=("test_windows", "holdout"))
     parser.add_argument("out_path")
-    parser.add_argument("--with-trendline", action="store_true")
     args = parser.parse_args()
-    (run_test_windows if args.mode == "test_windows" else run_holdout)(args.out_path, args.with_trendline)
+    (run_test_windows if args.mode == "test_windows" else run_holdout)(args.out_path)
 
 
 if __name__ == "__main__":

@@ -336,6 +336,9 @@ Measures what strategy 3 relies on: after a close above a qualifying descending 
 - **Comparison:** per symbol with at least one event, real against the mean of its synthetic series. Two-sided Wilcoxon signed-rank test across symbols.
 - **Pass rule (same as the level gate):** real's hit rate must beat **both** generators with a median per-symbol advantage of at least 2 percentage points and p < 0.01. If it fails, strategy 3 is dropped. Thresholds are not changed to make it pass.
 
+### Trendline gate result (2026-11-06): failed, so strategy 3 is dropped
+Run from commit `153fbf3`, seed 20261106, 46 of the 47 symbols. Full output: `C:\Users\Pruthiv\nse-work\trendline_gate.json`. Real median hit rate 59.4%, bootstrap 57.0%, GBM 56.5%. Median advantage +2.7 pts against bootstrap (p = 0.12) and +0.8 pts against GBM (p = 0.17). Real has 1,819 events (1,703 resolved); the mean across synthetic series is 1,744 for bootstrap and 1,239 for GBM. Neither comparison reaches p < 0.01, and GBM's advantage is also under 2 points.
+
 ### Interpretation
 - Real ≈ synthetic → the detector is measuring artifacts of its own algorithm, not market structure. Stop. Change the detector, not the threshold.
 - Real significantly higher → proceed.
@@ -349,11 +352,11 @@ The comparison is written up with numbers, and the result is stated plainly eith
 
 ## Phase 5 — Strategy library
 
-Encode these setups as deterministic rules. Parameters are fixed here and are not to change after results. Strategies 1 and 2 are dropped (they failed the Phase 4 gate) and are kept here only as the record of what was planned:
+Encode these setups as deterministic rules. Parameters are fixed here and are not to change after results. Strategies 1, 2 and 3 are dropped (their detectors failed the Phase 4 gates) and are kept here only as the record of what was planned:
 
 1. **Support bounce (dropped):** close within 0.5 ATR above a support level with at least 3 touches, then a higher close next day. Exit at nearest resistance, stop 1 ATR below support, max 20 sessions.
 2. **Resistance breakout (dropped):** close above a resistance level with at least 3 touches, volume above 1.5x its 20-day median. Exit trailing stop 2 ATR, max 40 sessions.
-3. **Trendline break (runs only if its gate passes):** close above a descending trendline spanning at least 40 sessions with at least 3 touches. Exit trailing stop 2 ATR, max 40 sessions.
+3. **Trendline break (dropped):** close above a descending trendline spanning at least 40 sessions with at least 3 touches. Exit trailing stop 2 ATR, max 40 sessions.
 4. **Moving average crossover:** 50-day crosses above 200-day. Exit on cross back below.
 5. **Range breakout:** 20-day range narrower than its 120-day median range, then close above the 20-day high. Exit trailing stop 2 ATR, max 30 sessions.
 6. **RSI(14) mean reversion:** RSI below 30 while close is above the 200-day average. Exit when RSI above 50 or after 10 sessions.
