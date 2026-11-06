@@ -388,6 +388,17 @@ Each strategy is a separate module with explicit parameters and a docstring stat
 
 Run all through the harness with walk-forward evaluation. Report per strategy across test windows: trades, win rate, average win and loss, gross and net CAGR, max drawdown, Sharpe, exposure, and results split by market regime (trending vs sideways, using a fixed ADX rule decided before running). Then run the final holdout once, for all six, and report it separately. A strategy passes only if net returns beat both baselines in test windows and the holdout does not contradict it.
 
+### Result (2026-11-06): no strategy passes
+Test windows 2018-01-01 to 2025-10-31, holdout 2025-11-01 to 2026-11-02 run once, from commit `2d3c53b`. Full output: `C:\Users\Pruthiv\nse-work\phase5_test_windows.json` and `phase5_holdout.json`. The universe is today's survivors, so only the gaps to the baselines mean anything.
+
+| Strategy | Test net CAGR | Same-universe buy-and-hold | Its random-entry baseline | Holdout net | Holdout buy-and-hold | Holdout random | Verdict |
+|---|---|---|---|---|---|---|---|
+| MA crossover | 3.95% | 18.39% | 9.63% | -11.22% | -4.44% | -1.70% | Fails |
+| Range breakout | 7.13% | 18.39% | 8.50% | -12.27% | -4.44% | -6.35% | Fails |
+| RSI mean reversion | 0.80% | 18.39% | 0.40% | +0.79% | -4.44% | -1.47% | Fails |
+
+None beats both baselines in either regime, so none earns "works only in one regime". With nothing passing, Phase 6 has no strategy to show unless the user decides otherwise.
+
 **Expect most to show no edge after costs.** That is the normal result and is a valid finding, not a failure. Do not tune parameters until something looks profitable — that is overfitting and the walk-forward split exists to catch it.
 
 ### Done when

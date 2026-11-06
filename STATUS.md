@@ -6,9 +6,9 @@ Updated 2026-11-04. The spec, the current goal and the integrity rules are in `C
 
 Find out which price-and-volume strategies would have made money on large, liquid NSE stocks after all real trading costs and constraints, and in which market conditions. Then show a morning shortlist only for strategies that pass. A strategy that fails is a valid result.
 
-## Where we are: Phase 4 gate failed, waiting at STOP 3
+## Where we are: Phase 5 finished, waiting at STOP 4
 
-Detected levels do not beat random walks on the fixed pass rule (see Phase 4 in `CLAUDE.md`). The user decides what happens next.
+No strategy passes. Levels and trendlines failed their random-walk gates, so strategies 1, 2 and 3 were dropped. Strategies 4, 5 and 6 all fail against the same-universe baselines (see Phase 4 and Phase 5 in `CLAUDE.md`). The user decides what happens next.
 
 | Area | State |
 |---|---|
@@ -22,17 +22,8 @@ Detected levels do not beat random walks on the fixed pass rule (see Phase 4 in 
 
 | Phase | What | Needs from the user |
 |---|---|---|
-| 4 Random-walk gate | Failed | Decide what happens next |
-| 5 Six strategies | Fixed parameters, baselines, one holdout run | Approve which strategies continue |
-| 6 Morning shortlist | Nightly job, chart page, paper-trading log | Approved strategies only |
+| 6 Morning shortlist | Only for approved strategies, and none passes | Decide whether anything continues |
 
 ## Estimated timeline
 
-Rough estimates for part-time work in sessions. My earlier estimates on this project ran short, so treat these as optimistic. The user's checks at each stop drive much of the calendar time.
-
-| Phase | Estimate |
-|---|---|
-| 5 | About 1 week, depending on the gate decision |
-| 6 | 1 week, only if a strategy passes |
-
-Strategies 1 and 2 use the levels that failed the gate.
+Nothing is scheduled until the user decides. A point-in-time universe rebuild is in the backlog, and Phase 6 would take about a week if a strategy is ever approved.
