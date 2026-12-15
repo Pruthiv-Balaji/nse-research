@@ -6,4 +6,9 @@ venv/
 *.egg-info/
 .pytest_cache/
 .ipynb_checkpoints/
-backfill.log
+.ruff_cache/
+*.log
+# result and data dumps; the small .txt summaries in results/ are tracked
+*.csv
+*.json
+*.dump
